@@ -1,0 +1,39 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		000000000000000000000001 = { isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 1600; }; buildConfigurationList = 000000000000000000000005; developmentRegion = "zh-Hans"; knownRegions = (en, "zh-Hans", Base,); mainGroup = 000000000000000000000002; productRefGroup = 000000000000000000000003; preferredProjectObjectVersion = 77; projectDirPath = ""; projectRoot = ""; targets = (000000000000000000000014, 000000000000000000000028,); };
+		000000000000000000000002 = { isa = PBXGroup; children = (00000000000000000000000A, 00000000000000000000000B, 00000000000000000000000C, 00000000000000000000000D, 000000000000000000000003,); sourceTree = "<group>"; };
+		000000000000000000000003 = { isa = PBXGroup; children = (000000000000000000000015, 000000000000000000000029,); name = Products; sourceTree = "<group>"; };
+		00000000000000000000000A = { isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
+		00000000000000000000000B = { isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
+		00000000000000000000000C = { isa = PBXFileSystemSynchronizedRootGroup; path = Monitor; sourceTree = "<group>"; };
+		00000000000000000000000D = { isa = PBXFileSystemSynchronizedRootGroup; path = Resources; sourceTree = "<group>"; };
+		000000000000000000000005 = { isa = XCConfigurationList; buildConfigurations = (000000000000000000000006, 000000000000000000000007,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		000000000000000000000006 = { isa = XCBuildConfiguration; buildSettings = { MACOSX_DEPLOYMENT_TARGET = 14.0; SDKROOT = macosx; SWIFT_VERSION = 5.0; CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_APP_SANDBOX = NO; CLANG_ENABLE_MODULES = YES; ENABLE_USER_SCRIPT_SANDBOXING = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; ONLY_ACTIVE_ARCH = YES; }; name = Debug; };
+		000000000000000000000007 = { isa = XCBuildConfiguration; buildSettings = { MACOSX_DEPLOYMENT_TARGET = 14.0; SDKROOT = macosx; SWIFT_VERSION = 5.0; CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_APP_SANDBOX = NO; CLANG_ENABLE_MODULES = YES; ENABLE_USER_SCRIPT_SANDBOXING = YES; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; }; name = Release; };
+		000000000000000000000014 = { isa = PBXNativeTarget; buildConfigurationList = 000000000000000000000019; buildPhases = (000000000000000000000016, 000000000000000000000017, 000000000000000000000018, 000000000000000000000033,); buildRules = (); dependencies = (000000000000000000000035,); fileSystemSynchronizedGroups = (00000000000000000000000A, 00000000000000000000000B, 00000000000000000000000D,); name = FinanceBoard; productName = FinanceBoard; productReference = 000000000000000000000015; productType = "com.apple.product-type.application"; };
+		000000000000000000000015 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FinanceBoard.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		000000000000000000000016 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		000000000000000000000017 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		000000000000000000000018 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		000000000000000000000019 = { isa = XCConfigurationList; buildConfigurations = (00000000000000000000001A, 00000000000000000000001B,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		00000000000000000000001A = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = dev.financeboard.mac; MARKETING_VERSION = 0.1.0; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Config/FinanceBoard.plist;   }; name = Debug; };
+		00000000000000000000001B = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = dev.financeboard.mac; MARKETING_VERSION = 0.1.0; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Config/FinanceBoard.plist;   }; name = Release; };
+		000000000000000000000028 = { isa = PBXNativeTarget; buildConfigurationList = 00000000000000000000002D; buildPhases = (00000000000000000000002A, 00000000000000000000002B, 00000000000000000000002C,); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (00000000000000000000000C, 00000000000000000000000B,); name = FinanceBoardMonitor; productName = FinanceBoardMonitor; productReference = 000000000000000000000029; productType = "com.apple.product-type.application"; };
+		000000000000000000000029 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FinanceBoardMonitor.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		00000000000000000000002A = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		00000000000000000000002B = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		00000000000000000000002C = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		00000000000000000000002D = { isa = XCConfigurationList; buildConfigurations = (00000000000000000000002E, 00000000000000000000002F,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		00000000000000000000002E = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = dev.financeboard.mac.monitor; MARKETING_VERSION = 0.1.0; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Config/FinanceBoardMonitor.plist; SKIP_INSTALL = YES;  }; name = Debug; };
+		00000000000000000000002F = { isa = XCBuildConfiguration; buildSettings = { PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = dev.financeboard.mac.monitor; MARKETING_VERSION = 0.1.0; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Config/FinanceBoardMonitor.plist; SKIP_INSTALL = YES;  }; name = Release; };
+		000000000000000000000032 = { isa = PBXBuildFile; fileRef = 000000000000000000000029; settings = { ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy,); }; };
+		000000000000000000000033 = { isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = Contents/Library/LoginItems; dstSubfolderSpec = 1; files = (000000000000000000000032,); name = "Embed Login Helper"; runOnlyForDeploymentPostprocessing = 0; };
+		000000000000000000000034 = { isa = PBXContainerItemProxy; containerPortal = 000000000000000000000001; proxyType = 1; remoteGlobalIDString = 000000000000000000000028; remoteInfo = FinanceBoardMonitor; };
+		000000000000000000000035 = { isa = PBXTargetDependency; target = 000000000000000000000028; targetProxy = 000000000000000000000034; };
+	};
+	rootObject = 000000000000000000000001;
+}

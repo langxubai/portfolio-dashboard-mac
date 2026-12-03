@@ -1,0 +1,11 @@
+.DS_Store
+.build/
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.env
+.env.*
+*.local.json
+*.xcarchive
+*.dmg
