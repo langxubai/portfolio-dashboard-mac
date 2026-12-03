@@ -1,0 +1,98 @@
+import Foundation
+
+/// The ledger stores only unit price and quantity. Show their actual product after rounding.
+struct TradeInput {
+    enum Basis: String, CaseIterable {
+        case priceQuantity = "单价和数量"
+        case quantityAmount = "数量和总额"
+        case priceAmount = "单价和总额"
+    }
+
+    enum InputError: LocalizedError {
+        case number, precision, range, time, ambiguous
+        var errorDescription: String? {
+            switch self {
+            case .number: "请输入大于零的数字，小数点请用英文句点。"
+            case .precision: "单价和数量最多保留 4 位小数，总额最多 8 位。"
+            case .range: "单价或数量超出可记录范围，请检查输入和单位。"
+            case .time: "请输入该时区有效的时间，例如 15:14、1514 或 151430。"
+            case .ambiguous: "夏令时切换让这个时刻出现两次，请换算为 UTC 后录入。"
+            }
+        }
+    }
+
+    let price: Decimal
+    let quantity: Decimal
+    let enteredAmount: Decimal?
+    var amount: Decimal { price * quantity }
+
+    init(basis: Basis, price: String, quantity: String, amount: String) throws {
+        func parse(_ text: String, total: Bool = false) throws -> Decimal {
+            let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = cleaned.split(separator: ".", omittingEmptySubsequences: false)
+            guard (1...2).contains(parts.count),
+                  cleaned.utf8.allSatisfy({ $0 == 46 || (48...57).contains($0) }),
+                  let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")),
+                  value > 0 else { throw InputError.number }
+            guard parts.count < 2 || parts[1].count <= (total ? 8 : 4) else { throw InputError.precision }
+            guard parts[0].count <= (total ? 28 : 14) else { throw InputError.range }
+            return value
+        }
+
+        func rounded(_ value: Decimal) -> Decimal {
+            var input = value, output: Decimal = 0
+            NSDecimalRound(&output, &input, 4, .plain)
+            return output
+        }
+
+        switch basis {
+        case .priceQuantity:
+            self.price = try parse(price)
+            self.quantity = try parse(quantity)
+            enteredAmount = nil
+        case .quantityAmount:
+            let total = try parse(amount, total: true)
+            enteredAmount = total
+            self.quantity = try parse(quantity)
+            self.price = rounded(total / self.quantity)
+        case .priceAmount:
+            let total = try parse(amount, total: true)
+            enteredAmount = total
+            self.price = try parse(price)
+            self.quantity = rounded(total / self.price)
+        }
+        let limit: Decimal = 100_000_000_000_000
+        guard self.price > 0, self.price < limit, self.quantity > 0, self.quantity < limit else {
+            throw InputError.range
+        }
+    }
+
+    static func timeText(_ date: Date, zone: TimeZone) -> String {
+        let time = Calendar(identifier: .gregorian).dateComponents(in: zone, from: date)
+        return String(format: "%02d:%02d:%02d", time.hour ?? 0, time.minute ?? 0, time.second ?? 0)
+    }
+
+    static func instant(day: Date, time: String, zone: TimeZone) throws -> Date {
+        let text = time.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fields = text.split(separator: ":", omittingEmptySubsequences: false)
+        let digits = fields.joined()
+        guard [4, 6].contains(digits.count), digits.utf8.allSatisfy({ (48...57).contains($0) }),
+              fields.count == 1 || fields.allSatisfy({ $0.count == 2 }),
+              let h = Int(digits.prefix(2)), let m = Int(digits.dropFirst(2).prefix(2)),
+              let s = Int(digits.count == 6 ? String(digits.suffix(2)) : "0"),
+              h < 24, m < 60, s < 60 else { throw InputError.time }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        // Calendar may otherwise normalize missing DST times or roll them into the next day.
+        func match(_ policy: Calendar.RepeatedTimePolicy) -> Date? {
+            calendar.date(bySettingHour: h, minute: m, second: s, of: day,
+                          matchingPolicy: .strict, repeatedTimePolicy: policy)
+        }
+        guard let date = match(.first), calendar.isDate(date, inSameDayAs: day) else {
+            throw InputError.time
+        }
+        guard date == match(.last) else { throw InputError.ambiguous }
+        return date
+    }
+}

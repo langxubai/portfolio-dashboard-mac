@@ -1,0 +1,127 @@
+import Foundation
+
+struct InvalidChange: LocalizedError {
+    let errorDescription: String?
+    init(_ explanation: String) { errorDescription = explanation }
+}
+
+extension PortfolioSnapshot {
+    /// Same-time transactions already in the ledger precede the new one. A backdated
+    /// sale must leave every later balance nonnegative, even before a later repurchase.
+    func availableToSell(accountID: String, assetID: String, at time: Date) -> Decimal {
+        var balance: Decimal = 0
+        var minimum: Decimal?
+        func replay(_ entry: LedgerEntry) {
+            guard entry.accountID == accountID, entry.assetID == assetID,
+                  entry.quantity > 0, entry.price >= 0 else { return }
+            if entry.date > time && minimum == nil { minimum = balance }
+            switch entry.tradeType {
+            case "BUY": balance += entry.quantity
+            case "SELL": balance = max(0, balance - entry.quantity)
+            default: return
+            }
+            if let limit = minimum { minimum = min(limit, balance) }
+        }
+        // The UI keeps current records newest-first. Scheduled records are ascending.
+        records.reversed().forEach(replay)
+        scheduledRecords.forEach(replay)
+        return minimum ?? balance
+    }
+}
+
+extension LedgerChange {
+    func validate(in snapshot: PortfolioSnapshot, now: Date = Date()) throws {
+        func checkDetails(_ account: LedgerAccount) throws {
+            let name = account.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, name == account.name, name.unicodeScalars.count <= 255,
+                  name.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw InvalidChange("账户名须为 1 至 255 个字符，首尾不能有空格，也不能包含换行。")
+            }
+            guard account.currency.utf8.count == 3,
+                  account.currency.utf8.allSatisfy({ (65...90).contains($0) }) else {
+                throw InvalidChange("币种请用三位大写字母，例如 CNY、USD。")
+            }
+            if snapshot.accounts.contains(where: {
+                $0.id != account.id && $0.currency.uppercased() == account.currency &&
+                    $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(name) == .orderedSame
+            }) {
+                throw InvalidChange("已存在同名、同币种的账户，请换一个名称。")
+            }
+        }
+
+        switch self {
+        case .createAccount(let account):
+            guard !account.id.isEmpty, account.transactionCount == 0,
+                  !snapshot.accounts.contains(where: { $0.id.caseInsensitiveCompare(account.id) == .orderedSame }) else {
+                throw InvalidChange("账户编号已存在或无效，请同步后核对。")
+            }
+            try checkDetails(account)
+        case .updateAccount(let before, let after):
+            guard before.id == after.id, snapshot.accounts.contains(before) else {
+                throw InvalidChange("账户已经发生变化，请重新同步后编辑。")
+            }
+            try checkDetails(after)
+        case .deleteAccount(let account):
+            guard let current = snapshot.accounts.first(where: { $0.id == account.id }) else {
+                throw InvalidChange("未找到账户，请重新同步。")
+            }
+            guard current.transactionCount == 0 else {
+                throw InvalidChange("此账户已有交易记录，即使已清仓也不能删除。")
+            }
+            guard current == account else { throw InvalidChange("账户已发生变化，请重新同步后确认。") }
+        case .record(let trade):
+            guard !trade.id.isEmpty,
+                  !snapshot.records.contains(where: { $0.id.caseInsensitiveCompare(trade.id) == .orderedSame }),
+                  !snapshot.scheduledRecords.contains(where: { $0.id.caseInsensitiveCompare(trade.id) == .orderedSame }) else {
+                throw InvalidChange("交易编号已存在或无效，请先同步并核对流水。")
+            }
+            guard snapshot.accounts.contains(where: { $0.id == trade.accountID }),
+                  snapshot.assets.contains(where: { $0.id == trade.assetID }) else {
+                throw InvalidChange("请选择有效的账户和资产。若刚刚修改过账本，请重新同步。")
+            }
+            guard ["BUY", "SELL", "DIVIDEND"].contains(trade.tradeType) else {
+                throw InvalidChange("请选择买入、卖出或分红。")
+            }
+            guard trade.tradeTime <= now, trade.tradeTime.timeIntervalSinceReferenceDate.isFinite else {
+                throw InvalidChange("交易时间不能晚于当前时间。")
+            }
+            for number in [trade.price, trade.quantity] {
+                var value = number
+                var rounded = Decimal()
+                NSDecimalRound(&rounded, &value, 4, .plain)
+                guard !value.isNaN, value > 0, value < 100_000_000_000_000, rounded == value else {
+                    throw InvalidChange("单价和数量须大于零，最多 14 位整数、4 位小数。")
+                }
+            }
+            if trade.tradeType == "SELL" {
+                let limit = snapshot.availableToSell(accountID: trade.accountID, assetID: trade.assetID,
+                                                     at: trade.tradeTime)
+                guard trade.quantity <= limit else {
+                    throw InvalidChange("按交易时间和后续流水计算，最多可卖 \(limit) 份。")
+                }
+            }
+        }
+    }
+}
+
+extension LedgerData {
+    /// Demo edits use the same validation and replay as the connected ledger.
+    mutating func apply(_ change: LedgerChange, at now: Date) throws {
+        try change.validate(in: snapshot(at: now), now: now)
+        switch change {
+        case .createAccount(let account):
+            accounts.append(.init(id: account.id, name: account.name, currency: account.currency))
+        case .updateAccount(let before, let after):
+            guard let i = accounts.firstIndex(where: { $0.id == before.id }) else { throw LedgerIssue.changed }
+            accounts[i] = .init(id: before.id, name: after.name, currency: after.currency)
+        case .deleteAccount(let account):
+            accounts.removeAll { $0.id == account.id }
+        case .record(let trade):
+            let row = Trade(id: trade.id, accountId: trade.accountID, assetId: trade.assetID,
+                            tradeType: trade.tradeType, tradeTime: trade.tradeTime,
+                            price: trade.price, quantity: trade.quantity)
+            let index = trades.firstIndex(where: { $0.tradeTime > row.tradeTime }) ?? trades.endIndex
+            trades.insert(row, at: index)
+        }
+    }
+}

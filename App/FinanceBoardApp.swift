@@ -5,6 +5,7 @@ enum Page: String, CaseIterable, Identifiable {
     case holdings = "我的持仓"
     case performance = "收益分析"
     case records = "交易记录"
+    case accounts = "账户管理"
     case alerts = "价格提醒"
     case assistant = "问我的持仓"
     var id: String { rawValue }
@@ -14,6 +15,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .holdings: "chart.pie"
         case .performance: "chart.xyaxis.line"
         case .records: "list.bullet.rectangle"
+        case .accounts: "wallet.pass"
         case .alerts: "bell"
         case .assistant: "bubble.left.and.text.bubble.right"
         }
@@ -36,7 +38,7 @@ struct FinanceBoardApplication: App {
         .defaultSize(width: 1210, height: 780)
         .commands {
             CommandGroup(replacing: .appSettings) {
-                Button("数据源设置…") { settings = true }.keyboardShortcut(",")
+                Button("数据源设置…") { settings = true }.keyboardShortcut(",").disabled(store.busy)
             }
             CommandGroup(after: .newItem) {
                 Button("刷新账本与行情") { Task { await store.sync() } }
@@ -54,13 +56,14 @@ struct RootView: View {
     @EnvironmentObject var store: BoardStore
     @EnvironmentObject var monitor: MonitorController
     @State private var page: Page? = .overview
+    @State private var recording = false
     @Binding var settings: Bool
 
     var body: some View {
         NavigationSplitView {
             List(selection: $page) {
                 Section("投资组合") {
-                    ForEach([Page.overview, .holdings, .performance, .records]) { item in
+                    ForEach([Page.overview, .holdings, .performance, .records, .accounts]) { item in
                         Label(item.rawValue, systemImage: item.icon).tag(item)
                     }
                 }
@@ -83,7 +86,7 @@ struct RootView: View {
                     Divider()
                     Button { settings = true } label: {
                         Label(store.demo ? "连接我的账本" : "数据源设置", systemImage: "externaldrive")
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).disabled(store.busy)
                 }.padding(16)
             }
         } detail: {
@@ -91,7 +94,7 @@ struct RootView: View {
                 if store.demo {
                     HStack {
                         Label("示例账本", systemImage: "book.closed").fontWeight(.medium)
-                        Text("当前显示虚构数据").foregroundStyle(.secondary)
+                        Text("虚构数据 · 改动仅本次有效").foregroundStyle(.secondary)
                         Spacer()
                         Button("连接我的账本…") { settings = true }.disabled(store.busy)
                     }.padding(.horizontal, 22).padding(.vertical, 9).background(BoardStyle.emerald.opacity(0.08))
@@ -110,8 +113,14 @@ struct RootView: View {
             .toolbar {
                 if store.busy {
                     ProgressView().controlSize(.small)
-                    Text("正在同步").foregroundStyle(.secondary)
+                    Text(store.saving ? "正在保存" : "正在同步").foregroundStyle(.secondary)
                 }
+                Button { recording = true } label: {
+                    Label("记一笔", systemImage: "plus.circle.fill").labelStyle(.titleAndIcon)
+                }
+                .keyboardShortcut("n")
+                .help("录入买入、卖出或分红 ⌘N")
+                .disabled(!store.canEdit || settings || recording)
                 Button { Task { await store.sync() } } label: {
                     Label("刷新账本与行情", systemImage: "arrow.clockwise")
                 }.help("同步账本并获取最新报价 ⌘R").disabled(store.demo || store.busy)
@@ -121,6 +130,11 @@ struct RootView: View {
             }
         }
         .sheet(isPresented: $settings) { DataSourceSheet().environmentObject(store) }
+        .sheet(isPresented: $recording) {
+            if let snapshot = store.snapshot {
+                TransactionSheet(snapshot: snapshot).environmentObject(store)
+            }
+        }
         .task {
             monitor.refreshState()
             if !store.demo && store.snapshot == nil { await store.sync() }
@@ -136,6 +150,7 @@ struct RootView: View {
             case .holdings: HoldingsView(snapshot: snapshot)
             case .performance: PerformanceView(snapshot: snapshot)
             case .records: RecordsView(snapshot: snapshot)
+            case .accounts: AccountsView(snapshot: snapshot)
             case .assistant: ChatView(snapshot: snapshot, history: store.chat).id(store.sourceRevision)
             case .alerts: EmptyView()
             }
@@ -160,7 +175,7 @@ struct DataSourceSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("连接我的账本").font(.title2.weight(.semibold))
-            Text("选择旧版后端的 .env 文件。独立的本机读取进程会使用其中的数据库配置，同步账户、交易和行情快照。只保存文件位置，账本按只读方式打开。")
+            Text("选择旧版后端的 .env 文件。Mac 只记住文件位置。连接和刷新只读取数据，确认保存的交易和账户改动会写入与旧版共用的账本。")
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Text(source.path).font(.callout.monospaced()).lineLimit(2).truncationMode(.middle)

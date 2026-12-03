@@ -11,6 +11,10 @@ struct PortfolioSnapshot: Codable {
     var records: [LedgerEntry]
     var performance: [ChartPoint]
     var warnings: [String]
+    var accounts: [LedgerAccount] = []
+    var assets: [LedgerAsset] = []
+    // Keep scheduled trades out of current positions, but reserve their future sales.
+    var scheduledRecords: [LedgerEntry] = []
 }
 
 struct Holding: Identifiable, Codable {
@@ -28,6 +32,7 @@ struct Holding: Identifiable, Codable {
     var quoteDate: Date?
     var source: String?
     var stale: Bool
+    var accountID: String = ""
     var valueCNY: Decimal? {
         guard let price, let fxToCNY else { return nil }
         return quantity * price * fxToCNY
@@ -40,6 +45,8 @@ struct Holding: Identifiable, Codable {
 
 struct LedgerEntry: Identifiable, Codable {
     let id: String
+    let accountID: String
+    let assetID: String
     let date: Date
     let account: String
     let symbol: String

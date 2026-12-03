@@ -10,7 +10,7 @@
 
 | 表 | 读取范围 | 用途与关联 |
 |---|---|---|
-| accounts | id、name | 显示账户名，用账户 ID 区分同名账户 |
+| accounts | id、name、currency | 保留空账户，按 ID 关联交易，账户币种仅用于标记 |
 | assets | id、symbol、name、asset_type、currency | 以资产 ID 匹配流水与报价，按资产计价币种折算 |
 | transactions | id、account_id、asset_id、trade_type、trade_time、price、quantity | 先按成交时刻升序，再按记录创建时刻和 ID 排序，确保多页间顺序确定 |
 | custom_asset_prices | id、asset_id、price、recorded_at | 自定义资产按记录时间排序。每个资产单独保留最新的手工价格和每个自然日最后一次记录 |
@@ -21,7 +21,7 @@
 
 ### 本机配置和访问边界
 
-- 只读客户端的入口在 [LedgerReader.swift](../Shared/Ledger/LedgerReader.swift)。代码固定使用 GET，不包含数据库写入、删除和迁移。旧项目的高权限密钥本身仍然具有写权限，使用场景限定在持有人自己的 Mac；发布给其他用户前需要按用户授权的服务接口。
+- [读取模块](../Shared/Ledger/LedgerReader.swift)固定使用 GET。0.2.0 新增独立的[写入模块](../Shared/Writes/LedgerWriter.swift)，仅在用户提交表单或确认删除时调用。权限、并发和故障处理见[交易与账户](ledger-editing.md)。高权限密钥仅适合持有人自己的 Mac。
 - 配置只提供 HTTPS 项目根地址，URL 中禁止用户名、密码、查询串和片段。密钥经请求头传递，不跟随 HTTP 重定向。临时网络会话禁用 URL 缓存、Cookie 存储和凭据存储，读取结束后关闭。
 - 如果账号、密钥或快照表权限不满足读取条件，界面显示分类错误。错误信息省略服务返回的原文、交易记录和密钥。老数据库须具备旧仓库 SQL 脚本第 6 至 8 节的快照表及扩展字段。此版本没有调用自动建表或权限修改。
 - 原生读取器直接使用 REST，编译配置无需 Supabase Swift SDK。接口参考 [Supabase Data REST API](https://supabase.com/docs/guides/api) 和 [API 密钥类型及适用场景](https://supabase.com/docs/guides/api/api-keys)。

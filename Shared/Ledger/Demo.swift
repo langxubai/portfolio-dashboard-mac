@@ -2,9 +2,13 @@ import Foundation
 
 extension PortfolioLoader {
     static func demo() -> PortfolioSnapshot {
+        demoLedger().snapshot(at: Date())
+    }
+
+    static func demoLedger() -> LedgerData {
         let now = Date()
-        let account = LedgerData.Account(id: "paper", name: "模拟证券账户")
-        let fund = LedgerData.Account(id: "savings", name: "模拟基金账户")
+        let account = LedgerData.Account(id: "paper", name: "模拟证券账户", currency: "USD")
+        let fund = LedgerData.Account(id: "savings", name: "模拟基金账户", currency: "CNY")
         let examples: [(String, String, String, String, Decimal, Decimal, Decimal)] = [
             ("AAPL", "Apple", "Stock", "USD", 30, 184.2, 211.38),
             ("VOO", "标普 500 ETF", "ETF", "USD", 18, 468.45, 523.62),
@@ -41,6 +45,6 @@ extension PortfolioLoader {
                             rate: $0.1, status: "ok", asOf: now.formatted(LedgerDates.day))
         }
         return LedgerData(accounts: [account, fund], assets: assets, trades: trades,
-                          manual: [], quotes: quotes, rates: rates).snapshot(at: now)
+                          manual: [], quotes: quotes, rates: rates)
     }
 }

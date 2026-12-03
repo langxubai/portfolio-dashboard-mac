@@ -1,10 +1,9 @@
 import SwiftUI
 
-// A short-lived child reads the local database configuration and returns only
-// the ledger projection through a private pipe. It never starts a UI or timers.
-if CommandLine.arguments.dropFirst().first == "--read-ledger" {
+// Keep credentials, file paths and changes out of process arguments.
+if let mode = CommandLine.arguments.dropFirst().first, ["--read-ledger", "--write-ledger"].contains(mode) {
     Task {
-        await LedgerProcess.serve()
+        await LedgerProcess.serve(writing: mode == "--write-ledger")
         exit(0)
     }
     dispatchMain()

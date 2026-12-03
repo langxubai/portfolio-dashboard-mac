@@ -25,9 +25,8 @@ enum LedgerDates {
     }
 }
 
-// Only GET requests to the selected project's REST endpoint. Never follow a
-// redirect with the project-specific apikey header.
-private final class RedirectBlocker: NSObject, URLSessionTaskDelegate {
+// Never follow a redirect with the project-specific apikey header, on reads or writes.
+final class RedirectBlocker: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -115,7 +114,7 @@ enum PortfolioLoader {
         let session = URLSession(configuration: settings)
         defer { session.invalidateAndCancel() }
         let reader = try LedgerReader(config: config, session: session)
-        async let accounts: [LedgerData.Account] = reader.read("accounts", fields: "id,name")
+        async let accounts: [LedgerData.Account] = reader.read("accounts", fields: "id,name,currency")
         async let assets: [LedgerData.Asset] = reader.read("assets", fields: "id,symbol,name,asset_type,currency")
         async let trades: [LedgerData.Trade] = reader.read(
             "transactions", fields: "id,account_id,asset_id,trade_type,trade_time,price,quantity",

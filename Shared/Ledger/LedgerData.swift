@@ -3,6 +3,7 @@ import Foundation
 struct LedgerData {
     struct Account: Decodable, Identifiable {
         let id, name: String
+        var currency: String? = nil
     }
     struct Asset: Decodable, Identifiable {
         let id, symbol, name, assetType, currency: String
@@ -38,9 +39,9 @@ struct LedgerData {
         var id: String { pair }
     }
 
-    let accounts: [Account]
+    var accounts: [Account]
     let assets: [Asset]
-    let trades: [Trade]
+    var trades: [Trade]
     let manual: [Manual]
     let quotes: [Quote]
     let rates: [Rate]
@@ -88,19 +89,29 @@ struct LedgerData {
 
         var lots: [String: Lot] = [:]
         var records: [LedgerEntry] = []
+        var scheduled: [LedgerEntry] = []
+        var counts: [String: Int] = [:]
         var holdings: [Holding] = []
-        var keys: [String: (String, Asset)] = [:]
+        var keys: [String: (String, String, Asset)] = [:]
         // The database provides a stable order for ties (trade_time, created_at, id).
-        for trade in trades where trade.tradeTime <= now {
+        for trade in trades {
+            // Every reference counts for deletion, even a future or malformed trade.
+            if let id = trade.accountId { counts[id, default: 0] += 1 }
             guard let accountID = trade.accountId, let assetID = trade.assetId,
                   let asset = instruments[assetID], let name = names[accountID] else {
                 warnings.insert("有流水缺少账户或资产关联，已跳过。")
                 continue
             }
             let key = accountID + "/" + assetID
-            records.append(LedgerEntry(id: trade.id, date: trade.tradeTime, account: name, symbol: asset.symbol,
-                                       name: asset.name, tradeType: trade.tradeType, currency: asset.currency,
-                                       quantity: trade.quantity, price: trade.price))
+            let entry = LedgerEntry(id: trade.id, accountID: accountID, assetID: assetID,
+                                    date: trade.tradeTime, account: name, symbol: asset.symbol,
+                                    name: asset.name, tradeType: trade.tradeType, currency: asset.currency,
+                                    quantity: trade.quantity, price: trade.price)
+            if trade.tradeTime > now {
+                scheduled.append(entry)
+                continue
+            }
+            records.append(entry)
             if trade.tradeType == "DIVIDEND" { continue }
             guard trade.price >= 0, trade.quantity > 0, ["BUY", "SELL"].contains(trade.tradeType) else {
                 warnings.insert("有流水的方向、数量或价格异常，未纳入估值。")
@@ -121,14 +132,14 @@ struct LedgerData {
             }
             lot.quantity += delta
             lots[key] = lot
-            keys[key] = (name, asset)
+            keys[key] = (accountID, name, asset)
             let day = trade.tradeTime.formatted(LedgerDates.day)
             history.changes[day, default: []].append(.init(id: assetID, quantity: delta, price: trade.price))
             history.fx[assetID] = exchange[asset.currency.uppercased()]
         }
 
         for (key, lot) in lots where lot.quantity > 0 {
-            guard let (account, asset) = keys[key] else { continue }
+            guard let (accountID, account, asset) = keys[key] else { continue }
             let currency = asset.currency.uppercased()
             let quote = market[asset.id]
             let manualPrice = manualPrices[asset.id]
@@ -145,15 +156,23 @@ struct LedgerData {
                                     name: asset.name, assetType: asset.assetType, currency: currency,
                                     quantity: lot.quantity, averageCost: lot.cost / lot.quantity,
                                     price: price, fxToCNY: exchange[currency], quoteDate: date,
-                                    source: custom ? "manual" : quote?.source, stale: stale))
+                                    source: custom ? "manual" : quote?.source, stale: stale, accountID: accountID))
         }
         let points = history.series(through: now, warnings: &warnings)
         holdings.sort {
             let left = $0.valueCNY ?? -1, right = $1.valueCNY ?? -1
             return left == right ? $0.id < $1.id : left > right
         }
+        let accountList = accounts.map {
+            LedgerAccount(id: $0.id, name: $0.name, currency: $0.currency ?? "",
+                          transactionCount: counts[$0.id, default: 0])
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let assetList = assets.map {
+            LedgerAsset(id: $0.id, symbol: $0.symbol, name: $0.name, assetType: $0.assetType, currency: $0.currency)
+        }.sorted { $0.symbol.localizedStandardCompare($1.symbol) == .orderedAscending }
         return PortfolioSnapshot(asOf: now, holdings: holdings, records: records.reversed(),
-                                 performance: points, warnings: warnings.sorted())
+                                 performance: points, warnings: warnings.sorted(),
+                                 accounts: accountList, assets: assetList, scheduledRecords: scheduled)
     }
 }
 

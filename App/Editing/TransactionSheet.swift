@@ -1,0 +1,302 @@
+import SwiftUI
+
+struct TransactionSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var store: BoardStore
+    let snapshot: PortfolioSnapshot
+
+    @State private var tradeID = UUID().uuidString.lowercased()
+    @State private var accountID = ""
+    @State private var assetID = ""
+    @State private var kind = "BUY"
+    @State private var day = Date()
+    @State private var time = ""
+    @State private var zoneID = "Asia/Shanghai"
+    @State private var basis = TradeInput.Basis.priceQuantity
+    @State private var price = ""
+    @State private var quantity = ""
+    @State private var amount = ""
+    @State private var saving = false
+    @State private var errorText: String?
+    @State private var confirmation: NewTrade?
+
+    private let zones = ["Asia/Shanghai", "Asia/Hong_Kong", "America/New_York", "America/Chicago",
+                         "America/Los_Angeles", "Europe/London", "Europe/Paris", "UTC"]
+    private var zone: TimeZone { TimeZone(identifier: zoneID) ?? .gmt }
+    private var account: LedgerAccount? { snapshot.accounts.first { $0.id == accountID } }
+    private var asset: LedgerAsset? { snapshot.assets.first { $0.id == assetID } }
+    private var operation: String { kind == "BUY" ? "买入" : kind == "SELL" ? "卖出" : "分红" }
+    private var ready: Bool { !snapshot.accounts.isEmpty && !snapshot.assets.isEmpty }
+    private var valuesFilled: Bool {
+        (basis == .quantityAmount || !price.isEmpty) && (basis == .priceAmount || !quantity.isEmpty)
+            && (basis == .priceQuantity || !amount.isEmpty)
+    }
+
+    private func values() throws -> TradeInput {
+        try TradeInput(basis: basis, price: price, quantity: quantity, amount: amount)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("记一笔交易").font(.title2.bold())
+                Spacer()
+                LedgerDestination(demo: store.demo)
+            }
+            if ready {
+                selections
+                Divider()
+                fields
+                summary
+            } else {
+                Text(snapshot.accounts.isEmpty ? "请先在“账户管理”中新增账户，再录入交易。"
+                     : "账本里还没有资产，请先在原版的资产管理中添加资产，再同步账本。")
+                    .foregroundStyle(.secondary).padding(.vertical, 18)
+            }
+            if let errorText {
+                Label(errorText, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if saving { ProgressView().controlSize(.small) }
+                Spacer()
+                Button(ready ? "取消" : "关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                if ready {
+                    Button(store.demo ? "保存交易" : "核对交易…") { review() }
+                        .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                        .disabled(!store.canEdit || !valuesFilled || account == nil || asset == nil)
+                }
+            }
+        }
+        .padding(24).frame(width: 568)
+        .disabled(saving).interactiveDismissDisabled(saving)
+        .onAppear {
+            if time.isEmpty { setNow() }
+            if snapshot.accounts.count == 1 { accountID = snapshot.accounts[0].id }
+            if snapshot.assets.count == 1 { assetID = snapshot.assets[0].id }
+        }
+        .alert("写入共享账本？", isPresented: Binding(get: { confirmation != nil },
+                                                set: { if !$0 { confirmation = nil } }),
+               presenting: confirmation) { trade in
+            Button("取消", role: .cancel) {}
+            Button("确认记账") { save(trade) }
+        } message: { trade in
+            Text((account?.name ?? "") + " · " + operation + " " + (asset?.symbol ?? "")
+                 + "\n" + equation(trade.price, trade.quantity)
+                 + "\n" + timestamp(trade.tradeTime) + " " + zoneID
+                 + "\n仅记录交易，其他客户端同步后可见。")
+        }
+    }
+
+    private var selections: some View {
+        Grid(alignment: .leading, horizontalSpacing: 15, verticalSpacing: 13) {
+            GridRow {
+                Text("交易类型")
+                Picker("交易类型", selection: $kind) {
+                    Text("买入").tag("BUY")
+                    Text("卖出").tag("SELL")
+                    Text("分红").tag("DIVIDEND")
+                }.pickerStyle(.segmented).labelsHidden()
+            }
+            GridRow {
+                Text("账户")
+                Picker("账户", selection: $accountID) {
+                    Text("请选择账户").tag("")
+                    ForEach(snapshot.accounts.sorted { $0.name < $1.name }) { item in
+                        Text(accountLabel(item)).tag(item.id)
+                    }
+                }.labelsHidden()
+            }
+            GridRow {
+                Text("资产")
+                AssetPicker(assets: snapshot.assets, selection: $assetID)
+            }
+            GridRow {
+                Text("交易时区")
+                Picker("交易时区", selection: $zoneID) {
+                    ForEach(zones, id: \.self) { Text($0).tag($0) }
+                }.labelsHidden()
+                    .onChange(of: zoneID) { old, _ in
+                        guard let priorZone = TimeZone(identifier: old),
+                              let instant = try? TradeInput.instant(day: day, time: time, zone: priorZone) else { return }
+                        day = instant
+                        time = TradeInput.timeText(instant, zone: zone)
+                    }
+            }
+            GridRow {
+                Text("交易时间")
+                HStack {
+                    DatePicker("交易日期", selection: $day, displayedComponents: .date)
+                        .labelsHidden().environment(\.timeZone, zone)
+                    TextField("HH:mm:ss", text: $time)
+                        .textFieldStyle(.roundedBorder).monospacedDigit()
+                        .accessibilityLabel("交易时间")
+                        .help("支持 15:14、15:14:30、1514 和 151430")
+                    Button("现在") { setNow() }
+                }
+            }
+        }
+    }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("填写方式", selection: $basis) {
+                ForEach(TradeInput.Basis.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            HStack(spacing: 14) {
+                if basis != .quantityAmount { numberField(kind == "DIVIDEND" ? "每份分红" : "单价", $price) }
+                if basis != .priceAmount { numberField(kind == "DIVIDEND" ? "分红份额" : "数量", $quantity) }
+                if basis != .priceQuantity { numberField("总额", $amount) }
+            }
+            if kind == "SELL", account != nil, asset != nil,
+               let stamp = try? TradeInput.instant(day: day, time: time, zone: zone) {
+                let limit = snapshot.availableToSell(accountID: accountID, assetID: assetID, at: stamp)
+                HStack {
+                    Text("考虑后续流水，最多可卖 " + formatted(limit))
+                    if limit > 0 && basis != .priceAmount {
+                        Button("全部卖出") { quantity = NSDecimalNumber(decimal: limit).stringValue }
+                            .buttonStyle(.link)
+                    }
+                }.font(.callout).foregroundStyle(.secondary)
+            }
+            if kind == "DIVIDEND" {
+                Text("分红只记入流水，不改变持仓数量。").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func numberField(_ label: String, _ text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label).foregroundStyle(.secondary)
+            TextField("0.00", text: text).textFieldStyle(.roundedBorder)
+                .monospacedDigit().accessibilityLabel(label)
+        }
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let input = try? values() {
+                Text(equation(input.price, input.quantity)).font(.headline).monospacedDigit()
+                    .lineLimit(2).textSelection(.enabled)
+                if let entered = input.enteredAmount, entered != input.amount {
+                    Text("单价或数量已四舍五入至 4 位小数。请核对上方实际入账总额。")
+                        .foregroundStyle(.orange).font(.callout)
+                }
+            } else {
+                Text("填写两项后预览入账总额，单价和数量最多保留 4 位小数。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+        .background(BoardStyle.emerald.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func formatted(_ value: Decimal) -> String {
+        BoardStyle.number(value, minDigits: 0, maxDigits: 8)
+    }
+
+    private func equation(_ price: Decimal, _ quantity: Decimal) -> String {
+        formatted(price) + " × " + formatted(quantity) + " = " + formatted(price * quantity)
+            + " " + (asset?.currency ?? "")
+    }
+
+    private func accountLabel(_ item: LedgerAccount) -> String {
+        let duplicate = snapshot.accounts.contains { $0.id != item.id && $0.name == item.name && $0.currency == item.currency }
+        return item.name + " · " + item.currency + (duplicate ? " · " + item.id.prefix(8) : "")
+    }
+
+    private func timestamp(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
+    }
+
+    private func setNow() {
+        day = Date()
+        time = TradeInput.timeText(day, zone: zone)
+    }
+
+    private func review() {
+        errorText = nil
+        do {
+            let value = try values()
+            let date = try TradeInput.instant(day: day, time: time, zone: zone)
+            let trade = NewTrade(id: tradeID, accountID: accountID, assetID: assetID, tradeType: kind,
+                                 tradeTime: date, quantity: value.quantity, price: value.price)
+            try LedgerChange.record(trade).validate(in: snapshot)
+            if store.demo { save(trade) } else { confirmation = trade }
+        } catch { errorText = error.localizedDescription }
+    }
+
+    private func save(_ trade: NewTrade) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await store.save(.record(trade))
+                dismiss()
+            } catch { errorText = error.localizedDescription }
+        }
+    }
+}
+
+private struct AssetPicker: View {
+    let assets: [LedgerAsset]
+    @Binding var selection: String
+    @State private var open = false
+    @State private var query = ""
+    @FocusState private var focused: Bool
+
+    private var filtered: [LedgerAsset] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return assets.filter { term.isEmpty || $0.symbol.localizedCaseInsensitiveContains(term)
+            || $0.name.localizedCaseInsensitiveContains(term) }.sorted { $0.symbol < $1.symbol }
+    }
+
+    private func label(_ item: LedgerAsset) -> String {
+        item.symbol + " · " + item.name + " · " + item.currency
+    }
+
+    var body: some View {
+        Button {
+            query = ""
+            open = true
+        } label: {
+            HStack {
+                Text(assets.first { $0.id == selection }.map(label) ?? "选择资产或搜索代码").lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down").font(.caption)
+            }.contentShape(Rectangle())
+        }
+        .popover(isPresented: $open) {
+            VStack(spacing: 10) {
+                TextField("搜索名称或代码", text: $query)
+                    .textFieldStyle(.roundedBorder).focused($focused)
+                    .onSubmit { if let item = filtered.first { choose(item) } }
+                List(filtered) { item in
+                    Button {
+                        choose(item)
+                    } label: {
+                        HStack {
+                            Text(label(item)).lineLimit(1)
+                            Spacer()
+                            if item.id == selection { Image(systemName: "checkmark") }
+                        }.contentShape(Rectangle()).padding(.vertical, 3)
+                    }.buttonStyle(.plain)
+                }
+                .listStyle(.plain)
+                .overlay { if filtered.isEmpty { Text("没有匹配的资产").foregroundStyle(.secondary) } }
+            }
+            .padding(12).frame(width: 388, height: 262)
+            .onAppear { focused = true }
+        }
+    }
+
+    private func choose(_ item: LedgerAsset) {
+        selection = item.id
+        open = false
+    }
+}

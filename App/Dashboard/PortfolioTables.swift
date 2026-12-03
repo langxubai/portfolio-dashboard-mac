@@ -1,18 +1,20 @@
 import SwiftUI
 
 private struct AccountPicker: View {
-    let names: [String]
+    let accounts: [LedgerAccount]
     @Binding var account: String?
 
     var body: some View {
-        let options = Array(Set(names)).sorted()
+        let options = accounts.sorted { ($0.name, $0.currency, $0.id) < ($1.name, $1.currency, $1.id) }
         Picker("账户", selection: $account) {
             Text("全部账户").tag(String?.none)
-            ForEach(options, id: \.self) { name in Text(name).tag(Optional(name)) }
+            ForEach(options) { item in
+                Text(item.name + " · " + item.currency).tag(Optional(item.id))
+            }
         }
         .labelsHidden().frame(maxWidth: 180)
-        .onChange(of: options, initial: true) {
-            if let account, !options.contains(account) { self.account = nil }
+        .onChange(of: options.map(\.id), initial: true) {
+            if let account, !options.contains(where: { $0.id == account }) { self.account = nil }
         }
     }
 }
@@ -69,7 +71,7 @@ struct HoldingsView: View {
 
     private var rows: [Holding] {
         snapshot.holdings.filter {
-            (account == nil || account == $0.account) && matches(query, symbol: $0.symbol, name: $0.name)
+            (account == nil || account == $0.accountID) && matches(query, symbol: $0.symbol, name: $0.name)
         }.sorted(by: order.comesBefore)
     }
 
@@ -77,7 +79,7 @@ struct HoldingsView: View {
         let holdings = rows
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                AccountPicker(names: snapshot.holdings.map(\.account), account: $account)
+                AccountPicker(accounts: snapshot.accounts, account: $account)
                 Picker("持仓排序", selection: $order) {
                     ForEach(Order.allCases, id: \.self) { order in Text(order.rawValue).tag(order) }
                 }
@@ -165,7 +167,7 @@ struct RecordsView: View {
 
     private var rows: [LedgerEntry] {
         snapshot.records.filter {
-            (account == nil || account == $0.account)
+            (account == nil || account == $0.accountID)
                 && (kind == .all || kind.rawValue == $0.tradeType)
                 && matches(query, symbol: $0.symbol, name: $0.name)
         }.sorted { newestFirst ? $0.date > $1.date : $0.date < $1.date }
@@ -175,7 +177,7 @@ struct RecordsView: View {
         let records = rows
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                AccountPicker(names: snapshot.records.map(\.account), account: $account)
+                AccountPicker(accounts: snapshot.accounts, account: $account)
                 Picker("交易类型", selection: $kind) {
                     ForEach(TradeKind.allCases, id: \.self) { kind in Text(kind.title).tag(kind) }
                 }.labelsHidden().frame(width: 100)
@@ -208,6 +210,9 @@ struct RecordsView: View {
                 TableColumn("单价 · 原币") { item in
                     Text(BoardStyle.number(item.price, maxDigits: 8) + " " + item.currency).monospacedDigit()
                 }.width(min: 112, ideal: 138)
+                TableColumn("金额 · 原币") { item in
+                    Text(BoardStyle.number(item.price * item.quantity, maxDigits: 4)).monospacedDigit()
+                }.width(min: 85, ideal: 110)
             }
             .overlay {
                 if records.isEmpty {
