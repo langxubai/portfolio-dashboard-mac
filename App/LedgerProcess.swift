@@ -6,6 +6,7 @@ enum LedgerProcess {
         var project: URL?
         var committed: Bool?
         var failure: String?
+        var rules: [MonitorRule]?
     }
 
     private struct WriteRequest: Codable {
@@ -69,13 +70,14 @@ enum LedgerProcess {
         }
     }
 
-    private static func run(writing: Bool, payload: Data) async throws -> Result {
+    static func run(writing: Bool, payload: Data, alerts: Bool = false) async throws -> Result {
         try await Task.detached(priority: .userInitiated) {
             let child = Process()
             let input = Pipe()
             let output = Pipe()
             child.executableURL = Bundle.main.executableURL
-            child.arguments = [writing ? "--write-ledger" : "--read-ledger"]
+            child.arguments = [alerts ? (writing ? "--write-alerts" : "--read-alerts")
+                                      : (writing ? "--write-ledger" : "--read-ledger")]
             child.standardInput = input
             child.standardOutput = output
             child.standardError = FileHandle.nullDevice

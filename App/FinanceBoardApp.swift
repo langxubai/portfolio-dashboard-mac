@@ -28,23 +28,25 @@ struct FinanceBoardApplication: App {
     @NSApplicationDelegateAdaptor(WindowDelegate.self) var delegate
     @StateObject private var store = BoardStore()
     @StateObject private var monitor = MonitorController()
+    @StateObject private var remote = SharedAlerts()
     @State private var settings = false
     var body: some Scene {
         Window("Finance Board", id: "finance-board") {
             RootView(settings: $settings)
                 .environmentObject(store)
                 .environmentObject(monitor)
+                .environmentObject(remote)
                 .tint(BoardStyle.emerald)
                 .frame(minWidth: 1010, minHeight: 630)
         }
         .defaultSize(width: 1210, height: 780)
         .commands {
             CommandGroup(replacing: .appSettings) {
-                Button("数据源设置…") { settings = true }.keyboardShortcut(",").disabled(store.busy)
+                Button("数据源设置…") { settings = true }.keyboardShortcut(",").disabled(store.busy || remote.writing)
             }
             CommandGroup(after: .newItem) {
                 Button("刷新账本与行情") { Task { await store.sync() } }
-                    .keyboardShortcut("r").disabled(store.demo || store.busy)
+                    .keyboardShortcut("r").disabled(store.demo || store.busy || remote.writing)
             }
         }
     }
@@ -57,6 +59,7 @@ final class WindowDelegate: NSObject, NSApplicationDelegate {
 struct RootView: View {
     @EnvironmentObject var store: BoardStore
     @EnvironmentObject var monitor: MonitorController
+    @EnvironmentObject var remote: SharedAlerts
     @State private var page: Page? = .overview
     @State private var recording = false
     @Binding var settings: Bool
@@ -88,7 +91,7 @@ struct RootView: View {
                     Divider()
                     Button { settings = true } label: {
                         Label(store.demo ? "连接我的账本" : "数据源设置", systemImage: "externaldrive")
-                    }.buttonStyle(.plain).disabled(store.busy)
+                    }.buttonStyle(.plain).disabled(store.busy || remote.writing)
                 }.padding(16)
             }
         } detail: {
@@ -125,10 +128,10 @@ struct RootView: View {
                 .disabled(!store.canEdit || settings || recording)
                 Button { Task { await store.sync() } } label: {
                     Label("刷新账本与行情", systemImage: "arrow.clockwise")
-                }.help("同步账本并获取最新报价 ⌘R").disabled(store.demo || store.busy)
+                }.help("同步账本并获取最新报价 ⌘R").disabled(store.demo || store.busy || remote.writing)
                 Button { settings = true } label: {
                     Label("数据源设置", systemImage: "gearshape")
-                }.help("数据源设置").disabled(store.busy)
+                }.help("数据源设置").disabled(store.busy || remote.writing)
             }
         }
         .sheet(isPresented: $settings) { DataSourceSheet().environmentObject(store) }
@@ -141,11 +144,32 @@ struct RootView: View {
             monitor.refreshState()
             if !store.demo && store.snapshot == nil { await store.sync() }
         }
+        .onChange(of: store.alertConnection, initial: true) {
+            monitor.refreshState()
+            remote.connect(store.alertConnection, monitor: monitor)
+        }
+        .onReceive(monitor.$status) { remote.observe($0) }
+        .onChange(of: monitor.historyRequest, initial: true) {
+            if monitor.historyRequest != nil { page = .alerts }
+        }
+        .onChange(of: store.snapshot?.asOf) {
+            if store.alertConnection == remote.connection && remote.connection != nil {
+                Task { await remote.refresh() }
+            }
+        }
     }
 
     @ViewBuilder var content: some View {
         if page == .alerts {
             AlertsView()
+                .task(id: store.alertConnection) {
+                    while !Task.isCancelled, store.alertConnection != nil {
+                        if remote.syncedAt.map({ Date().timeIntervalSince($0) > 10 }) ?? true {
+                            await remote.refresh()
+                        }
+                        do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                    }
+                }
         } else if let snapshot = store.snapshot {
             switch page ?? .overview {
             case .overview: OverviewView(snapshot: snapshot)
@@ -178,7 +202,7 @@ struct DataSourceSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("连接我的账本").font(.title2.weight(.semibold))
-            Text("选择旧版后端的 .env 文件。Mac 只记住文件位置。连接和刷新只读取数据，确认保存的交易和账户改动会写入与旧版共用的账本。")
+            Text("选择旧版后端的 .env 文件。连接和刷新会读取账本及共享提醒，保存到共享账本的更改会在其他客户端可见。切换或断开账本会停止本机对原账本的共享提醒检查。")
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Text(source.path).font(.callout.monospaced()).lineLimit(2).truncationMode(.middle)
@@ -195,7 +219,7 @@ struct DataSourceSheet: View {
             Text("同步时会向相应行情服务查询公开标的代码和计价币种。只有在 AI 页面主动发送问题后，持仓比例摘要才会交给所选模型。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                if !store.demo { Button("断开并切回示例") { store.useDemo(); dismiss() } }
+                if !store.demo { Button("断开并切回示例") { if store.useDemo() { dismiss() } } }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("连接并同步") {

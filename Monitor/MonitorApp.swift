@@ -89,16 +89,34 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
     }
 
     private func poll() async {
-        let settings = MonitorStore.settings()
-        guard settings.enabled else {
+        let saved = MonitorStore.settings()
+        guard saved.enabled else {
             NSApp.terminate(nil)
             return
         }
         guard var current = engine else { return }
+        current.status.recoverLegacy(saved.rules)
+        var settings = saved
+        if let connection = saved.sharedLedger {
+            do {
+                let shared = try await AlertAPI.load(connection)
+                guard saved == MonitorStore.settings(), !sleeping else { return }
+                current.status.observeShared(shared, at: Date())
+                settings.rules += shared
+            } catch {
+                guard saved == MonitorStore.settings(), !sleeping else { return }
+                // Never execute remote rules from a cache after a failed refresh.
+                current.status.sharedError = "共享规则拉取失败，本轮只检查本机规则。"
+            }
+        } else {
+            current.status.sharedError = nil
+            current.status.sharedSyncedAt = nil
+            current.status.sharedRules = []
+        }
         let rules = current.activeRules(in: settings)
         if rules.isEmpty {
             current.record([:], settings: settings, now: Date())
-            current.status.message = "暂无待监控的有效规则"
+            current.status.message = current.status.sharedError ?? "暂无待监控的有效规则"
             save(current)
             return
         }
@@ -108,37 +126,71 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
         }
         let permission = await center.notificationSettings().authorizationStatus
         let allowed = permission == .authorized || permission == .provisional
-        guard settings == MonitorStore.settings(), !sleeping else { return }
+        guard saved == MonitorStore.settings(), !sleeping else { return }
         let quotes = await MarketQuotes.fetch(rules.map(\.asset))
-        guard settings == MonitorStore.settings(), !sleeping else { return }
+        guard saved == MonitorStore.settings(), !sleeping else { return }
         let now = Date()
         current.status.notificationsAllowed = allowed
         current.record(quotes, settings: settings, now: now)
         let assets = Set(rules.map(\.asset.id))
         let fresh = quotes.filter { MarketQuotes.isFresh($0.value, now: now) && current.status.quotes[$0.key] == $0.value }
         current.status.message = allowed ? "有效报价 \(fresh.count)/\(assets.count)" : "系统通知未获许可"
-        guard save(current), allowed else { return }
+        if current.status.sharedError != nil { current.status.message += " · 共享规则未同步" }
+        guard save(current) else { return }
 
         var failed = 0
+        var confirmed: [MonitorRule]?
+        var reconfirmed = false
         for rule in rules {
-            guard !sleeping, MonitorStore.settings() == settings else { return }
+            guard !sleeping, MonitorStore.settings() == saved else { return }
             guard let quote = fresh[rule.asset.id],
                   current.matches(rule, quote: quote, settings: settings, now: Date()) else { continue }
+            if let project = rule.project {
+                guard let connection = saved.sharedLedger, project == connection.project else { continue }
+                // Recheck only when a shared rule actually matches. A remote pause,
+                // edit or Docker trigger during the quote request invalidates it.
+                if !reconfirmed {
+                    reconfirmed = true
+                    confirmed = try? await AlertAPI.load(connection)
+                    guard saved == MonitorStore.settings(), !sleeping else { return }
+                    if let confirmed { current.status.observeShared(confirmed, at: Date()) }
+                    else { current.status.sharedError = "未能复核共享规则，已跳过本轮共享通知。" }
+                    guard save(current) else { return }
+                }
+                guard confirmed?.contains(rule) == true, MarketQuotes.isFresh(quote) else { continue }
+            }
+            guard allowed else {
+                current.attempt(rule, quote: quote, outcome: .denied, at: Date())
+                guard save(current) else { return }
+                continue
+            }
             let content = UNMutableNotificationContent()
             content.title = "\(rule.asset.symbol) · 价格提醒"
-            let condition = rule.kind.isPercentage
-                ? "\(rule.windowMinutes) 分钟\(rule.kind.title) \(rule.threshold)%"
-                : "\(rule.kind.title) \(rule.threshold)"
+            let condition = rule.conditionText
             let time = quote.date.formatted(date: .abbreviated, time: .shortened)
             content.body = "\(condition)\n\(quote.price) \(rule.asset.currency) · \(quote.source) · \(time)"
             content.sound = .default
             let request = UNNotificationRequest(identifier: rule.id.uuidString, content: content, trigger: nil)
             do {
                 try await center.add(request)
-                current.accepted(rule, quote: quote, at: Date())
+                let accepted = Date()
+                current.attempt(rule, quote: quote, outcome: rule.project == nil ? .accepted : .writebackFailed, at: accepted)
+                // Persist the local one-shot guard before touching the network.
                 guard save(current) else { return }
+                if let connection = saved.sharedLedger, rule.project == connection.project {
+                    guard saved == MonitorStore.settings() else { return }
+                    do {
+                        try await AlertAPI.apply(.triggered(rule, accepted), connection: connection)
+                        current.status.confirmWriteback(rule, at: accepted)
+                    } catch {
+                        current.status.sharedError = "系统已接受通知，共享账本回写未确认。请核对触发历史和规则状态。"
+                    }
+                    guard save(current) else { return }
+                }
             } catch {
                 failed += 1
+                current.attempt(rule, quote: quote, outcome: .failed, at: Date())
+                guard save(current) else { return }
             }
         }
         if failed > 0 {
@@ -160,7 +212,10 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
         }
     }
 
-    @objc private func openDashboard() {
+    @objc private func openDashboard() { openBoard(history: false) }
+    @objc private func openHistory() { openBoard(history: true) }
+
+    private func openBoard(history: Bool) {
         // Finance Board.app/Contents/Library/LoginItems/FinanceBoardMonitor.app
         var main = Bundle.main.bundleURL
         for _ in 0..<4 { main.deleteLastPathComponent() }
@@ -168,7 +223,11 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
             NSSound.beep()
             return
         }
-        NSWorkspace.shared.openApplication(at: main, configuration: .init(), completionHandler: nil)
+        let config = NSWorkspace.OpenConfiguration()
+        if history { config.arguments = ["--alert-history"] }
+        NSWorkspace.shared.openApplication(at: main, configuration: config) { _, error in
+            if history && error == nil { MonitorStore.requestHistory() }
+        }
     }
 
     private func updateMenu() {
@@ -186,7 +245,11 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
         }
         if let engine {
             var shown = Set<String>()
-            for rule in engine.activeRules(in: MonitorStore.settings()) {
+            var settings = MonitorStore.settings()
+            if let source = settings.sharedLedger, engine.status.sharedError == nil {
+                settings.rules += engine.status.sharedRules.filter { $0.project == source.project }
+            }
+            for rule in engine.activeRules(in: settings) {
                 if shown.count >= 5 { break }
                 guard let quote = engine.status.quotes[rule.asset.id], shown.insert(rule.asset.id).inserted else { continue }
                 let stamp = quote.date.formatted(date: .abbreviated, time: .shortened)
@@ -195,8 +258,20 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
         }
         menu.addItem(.separator())
         if failure == nil { add("立即检查", #selector(requestCheck)) }
+        add("查看触发历史", #selector(openHistory))
         add("打开看板与提醒设置", #selector(openDashboard))
         item.menu = menu
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let open = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        Task { @MainActor in
+            if open { self.openHistory() }
+            completionHandler()
+        }
     }
 
     nonisolated func userNotificationCenter(

@@ -27,6 +27,10 @@ final class BoardStore: ObservableObject {
     }
 
     var demo: Bool { connectedFile == nil }
+    var alertConnection: AlertConnection? {
+        guard let file = connectedFile, let host = project?.host?.lowercased(), snapshot != nil else { return nil }
+        return AlertConnection(path: file.path, project: host)
+    }
     var canEdit: Bool { snapshot != nil && !busy && !needsReload }
 
     private func resetDemo() {
@@ -37,8 +41,14 @@ final class BoardStore: ObservableObject {
         needsReload = false
     }
 
-    func useDemo() {
-        guard !busy else { return }
+    @discardableResult
+    func useDemo() -> Bool {
+        guard !busy else { return false }
+        do { try detachSharedMonitor(unless: nil) }
+        catch {
+            self.error = "无法停止共享规则监控，请检查本机设置后再断开。"
+            return false
+        }
         UserDefaults.standard.removeObject(forKey: "ledgerPath")
         connectedFile = nil
         resetDemo()
@@ -46,6 +56,14 @@ final class BoardStore: ObservableObject {
         error = nil
         notice = nil
         sourceRevision = UUID()
+        return true
+    }
+
+    private func detachSharedMonitor(unless next: AlertConnection?) throws {
+        var config = MonitorStore.settings()
+        guard let current = config.sharedLedger, current != next else { return }
+        config.sharedLedger = nil
+        try MonitorStore.saveSettings(config)
     }
 
     func sync(file: URL? = nil) async {
@@ -56,6 +74,8 @@ final class BoardStore: ObservableObject {
         error = nil
         do {
             let loaded = try await LedgerProcess.read(file: path)
+            let next = loaded.project.host.map { AlertConnection(path: path.path, project: $0.lowercased()) }
+            try detachSharedMonitor(unless: next)
             var latest = loaded.snapshot
             if connectedFile != path || loaded.project != project {
                 chat = ChatHistory()
