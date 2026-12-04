@@ -218,6 +218,9 @@ extension LocalDatabase {
                           quote_as_of=excluded.quote_as_of, quote_kind=excluded.quote_kind, quote_fallback_reason=NULL
                         """, [id, asset.symbol, quote.source, price, fetched, fetched, fetched, Self.stamp(quote.date),
                               asset.assetType == "FundCN" ? "nav" : "market"])
+                    if let rounded = Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")) {
+                        try cacheSample(asset: asset, date: quote.date, price: rounded)
+                    }
                 }
             }
             if !rates.isEmpty {

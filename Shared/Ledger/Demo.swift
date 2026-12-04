@@ -34,7 +34,8 @@ extension PortfolioLoader {
                 let phase = Double(day + i * 3)
                 let noise = (sin(phase / 9) + sin(phase * 0.82) * 0.3 + sin(phase / 27) * 1.8) * 0.016
                 let base = cost + (price - cost) * Decimal(progress)
-                history[time.formatted(LedgerDates.day)] = base * Decimal(1 + noise * sin(progress * .pi))
+                let market = MarketAsset(id: id, symbol: symbol, assetType: type, currency: currency)
+                history[HistoryDay.key(time, asset: market)] = base * Decimal(1 + noise * sin(progress * .pi))
             }
             quotes.append(.init(assetId: id, source: "演示", currentPrice: price, quoteStatus: "ok",
                                 quoteAsOf: now.ISO8601Format(), quoteFetchedAt: now,

@@ -33,6 +33,7 @@ private enum HistoryMetric: String, CaseIterable {
 }
 
 struct HistoryPanel: View {
+    @EnvironmentObject private var store: BoardStore
     let points: [ChartPoint]
     var compact = false
     @State private var range: HistoryRange = .quarter
@@ -85,10 +86,16 @@ struct HistoryPanel: View {
                 }
                 .font(.caption).foregroundStyle(.secondary)
             } else {
-                ContentUnavailableView(
-                    "可用历史数据不足", systemImage: "chart.xyaxis.line",
-                    description: Text(points.count < 2 ? "至少需要两天完整的历史估值。" : "请选择更长的时间范围。")
-                ).frame(minHeight: 155)
+                VStack(spacing: 10) {
+                    Label("可用历史数据不足", systemImage: "chart.xyaxis.line").font(.headline)
+                    Text(points.count < 2 ? "至少需要两天完整的历史估值。" : "请选择更长的时间范围。")
+                        .foregroundStyle(.secondary)
+                    if store.isLocal && points.count < 2 {
+                        Button(store.historyRunning ? "查看补齐进度" : "检查历史行情与手工价格") {
+                            store.showHistory = UUID()
+                        }
+                    }
+                }.frame(maxWidth: .infinity, minHeight: 155)
             }
         }
         .onChange(of: range) { selection = nil }

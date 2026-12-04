@@ -7,6 +7,7 @@ struct LedgerData {
     }
     struct Asset: Decodable, Identifiable {
         let id, symbol, name, assetType, currency: String
+        var market: MarketAsset { .init(id: id, symbol: symbol, assetType: assetType, currency: currency) }
     }
     struct Trade: Decodable, Identifiable {
         let id: String
@@ -77,14 +78,21 @@ struct LedgerData {
             if row.historyStatus != "ok" && !row.history.isEmpty {
                 warnings.insert("部分历史行情沿用上次成功的数据。")
             }
-            if let price = row.currentPrice, price >= 0, let date = LedgerDates.parse(row.quoteAsOf) {
-                history.close[date.formatted(LedgerDates.day), default: [:]][row.assetId] = price
+            if let price = row.currentPrice, price >= 0, let date = LedgerDates.parse(row.quoteAsOf),
+               let item = instruments[row.assetId] {
+                // Date-only values already describe a trading day. A full
+                // timestamp needs to be interpreted in the exchange time zone.
+                let key = row.quoteAsOf?.count == 10 ? date.formatted(LedgerDates.day)
+                    : HistoryDay.key(date, asset: item.market)
+                if history.close[key]?[row.assetId] == nil {
+                    history.close[key, default: [:]][row.assetId] = price
+                }
             }
         }
         for row in manual where row.recordedAt <= now && row.price >= 0 {
             guard let id = row.assetId, instruments[id]?.assetType == "Custom" else { continue }
             manualPrices[id] = row
-            history.close[row.recordedAt.formatted(LedgerDates.day), default: [:]][id] = row.price
+            history.close[ManualPriceDay.key(row.recordedAt), default: [:]][id] = row.price
         }
 
         var lots: [String: Lot] = [:]
@@ -133,7 +141,7 @@ struct LedgerData {
             lot.quantity += delta
             lots[key] = lot
             keys[key] = (accountID, name, asset)
-            let day = trade.tradeTime.formatted(LedgerDates.day)
+            let day = HistoryDay.key(trade.tradeTime, asset: asset.market)
             history.changes[day, default: []].append(.init(id: assetID, quantity: delta, price: trade.price))
             history.fx[assetID] = exchange[asset.currency.uppercased()]
         }
@@ -187,7 +195,7 @@ private struct LedgerTimeline {
 
     func series(through now: Date, warnings: inout Set<String>) -> [ChartPoint] {
         guard let start = changes.keys.min() else { return [] }
-        let end = now.formatted(LedgerDates.day)
+        let end = ManualPriceDay.key(now)
         var units: [String: Decimal] = [:], prices: [String: Decimal] = [:]
         var result: [ChartPoint] = []
         var previous: Decimal? = 0

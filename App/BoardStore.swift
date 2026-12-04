@@ -15,6 +15,14 @@ final class BoardStore: ObservableObject {
     @Published var error: String?
     @Published var sourceRevision = UUID()
     @Published var chat = ChatHistory()
+    @Published var historyAutomatic = HistoryPreferences.read().automatic
+    @Published var historyProgress: HistoryProgress?
+    @Published var historyRevision = UUID()
+    @Published var historyRunning = false
+    @Published var showHistory = UUID()
+    var historyJob: Task<Void, Never>?
+    var historyGeneration = UUID()
+    var historyPending = false
     private var demoData: LedgerData?
     private var project: URL?
 
@@ -76,6 +84,7 @@ final class BoardStore: ObservableObject {
             return false
         }
         isLocal = false
+        stopHistory(clear: true)
         connectedFile = nil
         resetDemo()
         chat = ChatHistory()
@@ -113,6 +122,7 @@ final class BoardStore: ObservableObject {
             needsReload = false
             snapshot = latest
             if refreshMarket { await refreshQuotes(latest) }
+            scheduleHistory()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -140,6 +150,7 @@ final class BoardStore: ObservableObject {
             demoData = nil
             connectedFile = path
             isLocal = false
+            stopHistory(clear: true)
             snapshot = latest
             await refreshQuotes(latest)
         } catch {
@@ -200,13 +211,35 @@ final class BoardStore: ObservableObject {
         case .record: message = "已记入交易，持仓与收益已重算"
         }
         notice = demo ? message + " · 示例改动仅保留到本次试用结束" : message
+        if isLocal, case .record = change { scheduleHistory() }
+    }
+
+    func saveManualPrice(_ operation: ManualPriceChange) async throws {
+        guard isLocal, canEdit, snapshot?.assets.contains(operation.asset) == true else {
+            throw BoardError("请打开本地账本，刷新后核对此资产。")
+        }
+        busy = true
+        saving = true
+        defer { busy = false; saving = false }
+        try await Task.detached { try LocalDatabase().applyManualPrice(operation) }.value
+        do {
+            snapshot = try await Self.localSnapshot()
+            historyRevision = UUID()
+            error = nil
+            notice = "已更新手工价格，持仓与收益已重算。"
+        } catch {
+            needsReload = true
+            self.error = "价格已保存，请重新打开本地账本核对。"
+        }
     }
 
     private func refreshQuotes(_ base: PortfolioSnapshot) async {
         var latest = base
         let assets = Set(base.holdings.map(\.marketAsset).filter(MarketQuotes.supports))
         async let quotesTask = MarketQuotes.fetch(Array(assets))
-        async let fxTask = ReferenceRates.fetch(for: Set(base.holdings.map(\.currency)))
+        let used = Set(base.records.map(\.assetID))
+        let currencies = isLocal ? Set(base.assets.filter { used.contains($0.id) }.map(\.currency)) : Set(base.holdings.map(\.currency))
+        async let fxTask = ReferenceRates.fetch(for: currencies)
         let (quotes, fx) = await (quotesTask, fxTask)
         if isLocal {
             let rates = fx?.rates.filter { $0.value > 0 }.mapValues { 1 / $0 } ?? [:]
@@ -214,6 +247,7 @@ final class BoardStore: ObservableObject {
                 try await Task.detached {
                     try LocalDatabase().cache(quotes: quotes, rates: rates, at: .now, rateAsOf: fx?.date)
                 }.value
+                latest = try await Self.localSnapshot()
             } catch { self.error = "本轮行情未保存到本地账本。\(error.localizedDescription)" }
         }
         var updated = Set<String>()

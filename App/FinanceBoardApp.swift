@@ -4,6 +4,7 @@ enum Page: String, CaseIterable, Identifiable {
     case overview = "资产总览"
     case holdings = "我的持仓"
     case performance = "收益分析"
+    case history = "历史行情"
     case records = "交易记录"
     case accounts = "账户管理"
     case assets = "资产管理"
@@ -15,6 +16,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .overview: "square.grid.2x2"
         case .holdings: "chart.pie"
         case .performance: "chart.xyaxis.line"
+        case .history: "calendar.badge.clock"
         case .records: "list.bullet.rectangle"
         case .accounts: "wallet.pass"
         case .assets: "square.stack.3d.up"
@@ -68,7 +70,7 @@ struct RootView: View {
         NavigationSplitView {
             List(selection: $page) {
                 Section("投资组合") {
-                    ForEach([Page.overview, .holdings, .performance, .records, .assets, .accounts]) { item in
+                    ForEach([Page.overview, .holdings, .performance, .history, .records, .assets, .accounts]) { item in
                         Label(item.rawValue, systemImage: item.icon).tag(item)
                     }
                 }
@@ -127,6 +129,14 @@ struct RootView: View {
             }
             .navigationTitle((page ?? .overview).rawValue)
             .toolbar {
+                if store.historyRunning {
+                    Button { page = .history } label: {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(store.historyProgress.map { "补行情 \($0.completed)/\($0.total)" } ?? "检查历史行情")
+                        }
+                    }.help("查看历史行情下载进度")
+                }
                 if store.busy {
                     ProgressView().controlSize(.small)
                     Text(store.saving ? "正在保存" : "正在同步").foregroundStyle(.secondary)
@@ -154,7 +164,12 @@ struct RootView: View {
         .task {
             monitor.refreshState()
             if !store.demo && store.snapshot == nil { await store.sync(refreshMarket: false) }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(3600)) } catch { break }
+                if !store.busy && !store.historyRunning { store.scheduleHistory() }
+            }
         }
+        .onChange(of: store.showHistory) { page = .history }
         .onChange(of: store.alertConnection, initial: true) {
             monitor.refreshState()
             remote.connect(store.alertConnection, monitor: monitor)
@@ -186,6 +201,7 @@ struct RootView: View {
             case .overview: OverviewView(snapshot: snapshot)
             case .holdings: HoldingsView(snapshot: snapshot)
             case .performance: PerformanceView(snapshot: snapshot)
+            case .history: HistoryManagementView()
             case .records: RecordsView(snapshot: snapshot)
             case .accounts: AccountsView(snapshot: snapshot)
             case .assets: AssetsView(snapshot: snapshot)

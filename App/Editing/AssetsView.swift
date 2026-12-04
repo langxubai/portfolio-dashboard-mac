@@ -12,6 +12,7 @@ struct AssetsView: View {
     @State private var query = ""
     @State private var selection: String?
     @State private var editor: Request?
+    @State private var pricing: LedgerAsset?
 
     private struct Request: Identifiable {
         let id = UUID()
@@ -62,8 +63,15 @@ struct AssetsView: View {
                     Text(item.currency).monospaced()
                 }.width(min: 78, ideal: 92)
                 TableColumn("Mac 行情") { item in
-                    Text(item.supportsMacQuote ? "支持查询" : (item.assetType == "Custom" ? "手工净值" : "仅账本快照"))
-                        .foregroundStyle(item.supportsMacQuote ? BoardStyle.emerald : Color.secondary)
+                    if item.assetType == "Custom" && store.isLocal {
+                        Button("手动录价…") { pricing = item }
+                            .buttonStyle(.link).disabled(!store.canEdit)
+                            .accessibilityLabel("为\(item.name)手动录价")
+                            .help("录入单位价格，补录或更正历史净值")
+                    } else {
+                        Text(item.supportsMacQuote ? "支持查询" : (item.assetType == "Custom" ? "手工净值" : "仅账本快照"))
+                            .foregroundStyle(item.supportsMacQuote ? BoardStyle.emerald : Color.secondary)
+                    }
                 }.width(min: 95, ideal: 115)
             }
             .overlay {
@@ -80,6 +88,9 @@ struct AssetsView: View {
             Label("这里列出全部已添加的资产。录入买入交易后，资产才会出现在持仓里。", systemImage: "info.circle")
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 18).padding(.vertical, 11)
+        }
+        .sheet(item: $pricing) { item in
+            ManualPriceSheet(asset: item)
         }
         .sheet(item: $editor) { request in
             AssetEditor(initialQuery: request.query) { item in

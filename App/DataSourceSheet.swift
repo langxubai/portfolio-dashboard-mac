@@ -104,6 +104,11 @@ struct DataSourceSheet: View {
             }.monospacedDigit()
             Text("只向本地账本新增记录。确认后整批保存，任何一行出错都会撤销本批次。")
                 .foregroundStyle(.secondary)
+            if plan.summary.added["transactions", default: 0] > 0 {
+                Toggle("自动联网补齐公开标的历史行情", isOn: store.automaticHistoryBinding)
+                Text("按公开代码、日期区间和所需币种查询，不发送账户、数量或成本。自定义资产只使用手工价格。此设置也用于以后打开账本和录入交易。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if plan.summary.added["alert_rules", default: 0] > 0, remote.background {
                 Text("已开启本地账本提醒检查。导入的启用规则会参与后台检查。").foregroundStyle(.orange)
             }
@@ -144,7 +149,7 @@ struct DataSourceSheet: View {
                 Button("导出 CSV…") { chooseDestination(sql: false) }
                 Button("导出 SQL…") { chooseDestination(sql: true) }
             }.disabled(selection.isEmpty)
-            Text("导出文件为明文。完整迁移请全选，独立提醒、通知历史和设置另存于数据目录。打开本地账本无需联网，主动刷新行情、搜索资产、开启价格监控或发送 AI 问题时会访问相应服务。")
+            Text("导出文件为明文。完整迁移请全选，独立提醒、通知历史和设置另存于数据目录。可在「历史行情」关闭自动联网补齐。刷新、搜索、价格监控与 AI 对话会访问相应服务。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
