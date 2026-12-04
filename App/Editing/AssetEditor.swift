@@ -52,7 +52,7 @@ struct AssetEditor: View {
             HStack {
                 Text(editing ? "核对资产信息" : "添加资产").font(.title2.bold())
                 Spacer()
-                LedgerDestination(demo: store.demo)
+                LedgerDestination(demo: store.demo, local: store.isLocal)
             }
             if editing {
                 details
@@ -71,7 +71,7 @@ struct AssetEditor: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 if editing {
                     let item = existing(symbol)
-                    Button(item != nil ? "使用已有资产" : (store.demo ? "添加资产" : "添加到共享账本")) {
+                    Button(item != nil ? "使用已有资产" : (store.demo ? "添加资产" : "添加到" + store.sourceName)) {
                         if let item { choose(item) } else { save() }
                     }
                     .buttonStyle(.borderedProminent)

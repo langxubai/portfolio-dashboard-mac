@@ -42,11 +42,11 @@ struct FinanceBoardApplication: App {
         .defaultSize(width: 1210, height: 780)
         .commands {
             CommandGroup(replacing: .appSettings) {
-                Button("数据源设置…") { settings = true }.keyboardShortcut(",").disabled(store.busy || remote.writing)
+                Button("账本与数据…") { settings = true }.keyboardShortcut(",").disabled(store.busy || remote.writing)
             }
             CommandGroup(after: .newItem) {
                 Button("刷新账本与行情") { Task { await store.sync() } }
-                    .keyboardShortcut("r").disabled(store.demo || store.busy || remote.writing)
+                    .keyboardShortcut("r").disabled(store.demo || store.busy || remote.writing || settings)
             }
         }
     }
@@ -90,7 +90,10 @@ struct RootView: View {
                     }.buttonStyle(.plain)
                     Divider()
                     Button { settings = true } label: {
-                        Label(store.demo ? "连接我的账本" : "数据源设置", systemImage: "externaldrive")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("账本与数据", systemImage: "externaldrive")
+                            Text(store.sourceName).font(.caption).foregroundStyle(.secondary)
+                        }
                     }.buttonStyle(.plain).disabled(store.busy || remote.writing)
                 }.padding(16)
             }
@@ -102,6 +105,14 @@ struct RootView: View {
                         Text("虚构数据 · 改动仅本次有效").foregroundStyle(.secondary)
                         Spacer()
                         Button("连接我的账本…") { settings = true }.disabled(store.busy)
+                    }.padding(.horizontal, 22).padding(.vertical, 9).background(BoardStyle.emerald.opacity(0.08))
+                }
+                if store.isLocal, let ledger = store.snapshot, ledger.accounts.isEmpty && ledger.assets.isEmpty {
+                    HStack {
+                        Label("本地账本已就绪", systemImage: "internaldrive")
+                        Text("可以从已有文件导入，或先添加账户和资产。").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("导入 CSV 或 SQL…") { settings = true }.disabled(store.busy)
                     }.padding(.horizontal, 22).padding(.vertical, 9).background(BoardStyle.emerald.opacity(0.08))
                 }
                 if let message = store.error ?? store.notice {
@@ -128,10 +139,10 @@ struct RootView: View {
                 .disabled(!store.canEdit || settings || recording)
                 Button { Task { await store.sync() } } label: {
                     Label("刷新账本与行情", systemImage: "arrow.clockwise")
-                }.help("同步账本并获取最新报价 ⌘R").disabled(store.demo || store.busy || remote.writing)
+                }.help("同步账本并获取最新报价 ⌘R").disabled(store.demo || store.busy || remote.writing || settings)
                 Button { settings = true } label: {
-                    Label("数据源设置", systemImage: "gearshape")
-                }.help("数据源设置").disabled(store.busy || remote.writing)
+                    Label("账本与数据", systemImage: "gearshape")
+                }.help("账本与数据").disabled(store.busy || remote.writing)
             }
         }
         .sheet(isPresented: $settings) { DataSourceSheet().environmentObject(store) }
@@ -142,7 +153,7 @@ struct RootView: View {
         }
         .task {
             monitor.refreshState()
-            if !store.demo && store.snapshot == nil { await store.sync() }
+            if !store.demo && store.snapshot == nil { await store.sync(refreshMarket: false) }
         }
         .onChange(of: store.alertConnection, initial: true) {
             monitor.refreshState()
@@ -191,45 +202,5 @@ struct RootView: View {
                 Button("重新连接") { Task { await store.sync() } }
             }
         }
-    }
-}
-
-struct DataSourceSheet: View {
-    @EnvironmentObject var store: BoardStore
-    @Environment(\.dismiss) var dismiss
-    @State private var source = BoardStore.defaultFile
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("连接我的账本").font(.title2.weight(.semibold))
-            Text("选择旧版后端的 .env 文件。连接和刷新会读取账本及共享提醒，保存到共享账本的更改会在其他客户端可见。切换或断开账本会停止本机对原账本的共享提醒检查。")
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Text(source.path).font(.callout.monospaced()).lineLimit(2).truncationMode(.middle)
-                Spacer()
-                Button("选择文件…") {
-                    let panel = NSOpenPanel()
-                    panel.showsHiddenFiles = true
-                    panel.directoryURL = source.deletingLastPathComponent()
-                    panel.canChooseDirectories = false
-                    panel.allowsMultipleSelection = false
-                    if panel.runModal() == .OK, let url = panel.url { source = url }
-                }
-            }.padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-            Text("同步时会向相应行情服务查询公开标的代码和计价币种。只有在 AI 页面主动发送问题后，持仓比例摘要才会交给所选模型。")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                if !store.demo { Button("断开并切回示例") { if store.useDemo() { dismiss() } } }
-                Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("连接并同步") {
-                    let url = source
-                    dismiss()
-                    Task { await store.sync(file: url) }
-                }.keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(26).frame(width: 500)
-        .onAppear { source = store.connectedFile ?? BoardStore.defaultFile }
     }
 }

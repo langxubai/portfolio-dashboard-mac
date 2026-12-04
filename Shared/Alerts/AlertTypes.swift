@@ -6,6 +6,9 @@ struct AlertConnection: Codable, Equatable {
     let path: String
     let project: String
 
+    static var local: Self { Self(path: LocalDatabase.location.path, project: "local") }
+    var isLocal: Bool { self == Self.local }
+
     func config() throws -> DatabaseConfig {
         guard path.hasPrefix("/"),
               let fields = try? LocalSettings.values(at: URL(fileURLWithPath: path),

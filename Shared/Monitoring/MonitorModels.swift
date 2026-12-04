@@ -118,6 +118,17 @@ struct MonitorStatus: Codable {
     /// An observed last_triggered_at is evidence of a trigger only. It has no
     /// historical quote, baseline or evidence of delivery by another client.
     mutating func observeShared(_ rules: [MonitorRule], at date: Date) {
+        // A migrated database retains the cloud IDs. Samples and one-shot
+        // guards belong to the old ledger, while its archived events survive.
+        if let next = rules.first?.project, sharedRules.contains(where: { $0.project != next }) {
+            for old in sharedRules {
+                lastTriggered[old.id] = nil
+                triggeredQuoteDates[old.id] = nil
+                samples[old.asset.id] = nil
+                quotes[old.asset.id] = nil
+            }
+            sharedRules = []
+        }
         let previous = Dictionary(sharedRules.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var events = history
         for rule in rules where rule.project != nil {

@@ -1,5 +1,22 @@
 import SwiftUI
 
+extension MonitorRule {
+    var inLocalLedger: Bool { project == AlertConnection.local.project }
+}
+
+private extension AlertEvent {
+    var resultLabel: String {
+        if rule.inLocalLedger && outcome == .remote { return "账本已触发 · 送达未知" }
+        return outcome.title
+    }
+
+    var resultSymbol: String {
+        if outcome.isProblem { return "exclamationmark.triangle" }
+        if outcome == .remote { return rule.inLocalLedger ? "internaldrive" : "icloud" }
+        return "checkmark.circle"
+    }
+}
+
 extension AlertOutcome {
     var isProblem: Bool {
         switch self {
@@ -54,11 +71,15 @@ struct AlertRuleRow: View {
             let end = last.addingTimeInterval(TimeInterval(rule.cooldownMinutes) * 60)
             if end > date { return ("冷却至 " + BoardStyle.time(end), .secondary) }
         }
-        if shared && !checkingShared { return ("共享已启用", .blue) }
+        if shared && !checkingShared {
+            return rule.inLocalLedger ? ("已启用 · 未检查", .secondary) : ("共享已启用", .blue)
+        }
         if !monitor.settings.enabled { return ("已启用 · 后台关闭", .secondary) }
         if !monitor.running { return ("助手未运行", .orange) }
         if monitor.status.notificationsAllowed == false { return ("通知未授权", .orange) }
-        if shared && monitor.status.sharedError != nil { return ("共享同步异常", .orange) }
+        if shared && monitor.status.sharedError != nil {
+            return (rule.inLocalLedger ? "本地账本读写异常" : "共享同步异常", .orange)
+        }
         if let sample = monitor.status.quotes[rule.asset.id] {
             if !MarketQuotes.isFresh(sample, now: date) { return ("报价已过期", .orange) }
             if rule.kind.isWindowed {
@@ -106,7 +127,7 @@ struct AlertRuleRow: View {
             if let latest {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("最近触发 " + timestamp(latest.at)).monospacedDigit()
-                    Text(latest.outcome.title).foregroundStyle(latest.outcome.tint)
+                    Text(latest.resultLabel).foregroundStyle(latest.outcome.tint)
                 }.font(.callout)
             } else if let stamp = rule.remoteLastTriggered {
                 Text("最近触发 " + timestamp(stamp) + " · 送达未知").font(.callout).foregroundStyle(.secondary)
@@ -122,8 +143,25 @@ struct AlertRuleRow: View {
 }
 
 struct AlertHistoryRow: View {
+    @EnvironmentObject private var store: BoardStore
     let event: AlertEvent
     private var rule: MonitorRule { event.rule }
+    private var sourceLabel: String {
+        if rule.project == nil { return store.isLocal ? "独立规则" : "本机" }
+        return rule.inLocalLedger ? "本地账本" : "共享"
+    }
+    private var missingQuote: String {
+        guard event.outcome == .remote else { return "旧版记录未保存触发时的报价。" }
+        return rule.inLocalLedger
+            ? "本地账本只记录了触发时间，未保存当时报价和通知结果。条件按读取时的规则显示。"
+            : "共享表未保留触发价和通知结果，条件按同步时的规则显示。"
+    }
+    private var problemNote: String {
+        if event.outcome == .writebackFailed {
+            return rule.inLocalLedger ? "系统已受理通知，请刷新本地规则核对保存结果。" : "系统已受理通知，请同步共享规则核对回写结果。"
+        }
+        return event.outcome == .denied ? "请在系统设置中允许提醒助手发送通知。" : "本次未提交成功，条件仍满足时助手会重试。"
+    }
 
     private func change(_ quote: MarketQuote, _ baseline: MarketQuote) -> String {
         let delta = quote.price - baseline.price
@@ -138,11 +176,10 @@ struct AlertHistoryRow: View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 9) {
                 Text(rule.asset.symbol).font(.headline)
-                Text(rule.project == nil ? "本机" : "共享").font(.caption).foregroundStyle(.secondary)
+                Text(sourceLabel).font(.caption).foregroundStyle(.secondary)
                 Text(timestamp(event.at)).monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
-                Label(event.outcome.title, systemImage: event.outcome.isProblem ? "exclamationmark.triangle" :
-                        (event.outcome == .remote ? "icloud" : "checkmark.circle"))
+                Label(event.resultLabel, systemImage: event.resultSymbol)
                     .font(.callout.weight(.medium)).foregroundStyle(event.outcome.tint)
             }
             Text(rule.conditionText)
@@ -160,13 +197,11 @@ struct AlertHistoryRow: View {
                 Text("行情时间 " + timestamp(quote.date) + " · " + quote.source)
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text(event.outcome == .remote ? "共享表未保留触发价和通知结果，条件按同步时的规则显示。" :
-                        "旧版记录未保存触发时的报价。")
+                Text(missingQuote)
                     .font(.caption).foregroundStyle(.secondary)
             }
             if event.outcome.isProblem {
-                Text(event.outcome == .writebackFailed ? "系统已受理通知，请同步共享规则核对回写结果。" :
-                      (event.outcome == .denied ? "请在系统设置中允许提醒助手发送通知。" : "本次未提交成功，条件仍满足时助手会重试。"))
+                Text(problemNote)
                     .font(.callout).foregroundStyle(.orange)
             }
         }

@@ -28,6 +28,9 @@ struct RuleSheet: View {
         store.alertConnection != nil && store.alertConnection == remote.connection
     }
 
+    private var ledgerName: String { store.isLocal ? "本地账本" : "共享账本" }
+    private var independentName: String { store.isLocal ? "独立规则" : "仅本机" }
+
     private var assets: [LedgerAsset] {
         (store.snapshot?.assets ?? []).filter { shared || $0.supportsMacQuote }
             .sorted { $0.symbol.localizedStandardCompare($1.symbol) == .orderedAscending }
@@ -53,6 +56,7 @@ struct RuleSheet: View {
                                windowMinutes: window, cooldownMinutes: cooldown)
         if shared {
             guard connected, let source = remote.connection, UUID(uuidString: asset.id) != nil else { return nil }
+            if source.isLocal && !item.isUsable { return nil }
             item.project = source.project
         } else if !item.isUsable { return nil }
         return item
@@ -68,8 +72,8 @@ struct RuleSheet: View {
             Text("添加价格提醒").font(.title2.bold())
             if connected {
                 Picker("保存位置", selection: $shared) {
-                    Text("共享账本").tag(true)
-                    Text("仅本机").tag(false)
+                    Text(ledgerName).tag(true)
+                    Text(independentName).tag(false)
                 }.pickerStyle(.segmented)
             }
             Form {
@@ -110,7 +114,7 @@ struct RuleSheet: View {
                 if saving { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(shared ? "保存到共享账本" : "保存到本机") { save() }
+                Button(shared ? "保存到" + ledgerName : (store.isLocal ? "保存为独立规则" : "保存到本机")) { save() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(rule == nil || store.busy || (shared && remote.busy))
             }
@@ -129,20 +133,27 @@ struct RuleSheet: View {
     private var notes: some View {
         VStack(alignment: .leading, spacing: 6) {
             if shared && assets.isEmpty {
-                Text("请先在「资产管理」添加标的，再创建共享提醒。").foregroundStyle(.orange)
+                Text("请先在「资产管理」添加标的，再创建" + ledgerName + "提醒。").foregroundStyle(.orange)
             } else if !asset.symbol.isEmpty && !MarketQuotes.supports(asset) {
-                Text(shared ? "Mac 暂不支持该标的报价，需由其他兼容客户端检查。" : "无法查询该代码，请核对市场和后缀。")
+                Text(shared && !store.isLocal ? "Mac 暂不支持该标的报价，需由其他兼容客户端检查。" : "无法查询该代码，请核对市场和后缀。")
                     .foregroundStyle(.orange)
             }
-            if !target.isEmpty && rule == nil && !asset.symbol.isEmpty && (shared || MarketQuotes.supports(asset)) {
+            if !target.isEmpty && rule == nil && !asset.symbol.isEmpty && ((shared && !store.isLocal) || MarketQuotes.supports(asset)) {
                 Text(shared ? "阈值须大于零，最多 14 位整数、4 位小数。" : "阈值须大于零，最多 14 位整数、8 位小数。")
                     .foregroundStyle(.orange)
             }
             Text(kind.isWindowed ?
                 "助手会先积累价格样本。检查间隔建议短于时间窗口。" :
                 "达到条件后提醒一次，可以手动重新启用。")
-            Text(shared ? "保存后立即启用，其他客户端同步可见。由 Mac 检查需打开后台监控及共享检查开关。" :
-                "规则保存在这台 Mac。即使使用示例标的，也会查询真实行情并保留规则。")
+            if shared {
+                Text(store.isLocal
+                    ? "规则只写入本地账本。需要联网检查行情时，请打开后台监控并勾选「检查本地账本规则」。"
+                    : "保存后立即启用，其他客户端同步可见。由 Mac 检查需打开后台监控及共享检查开关。")
+            } else {
+                Text(store.isLocal
+                    ? "独立规则保存在这台 Mac，切换账本后仍保留。打开后台监控后会联网查询行情。"
+                    : "规则保存在这台 Mac。即使使用示例标的，也会查询真实行情并保留规则。")
+            }
         }
         .font(.callout).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)

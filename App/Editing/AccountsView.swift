@@ -87,8 +87,8 @@ struct AccountsView: View {
             Button("取消", role: .cancel) {}
             Button("确认删除", role: .destructive) { remove(item) }
         } message: { item in
-            Text("将从\(store.demo ? "示例账本" : "共享账本")中删除“\(item.name)”（\(item.currency)）。"
-                 + (store.demo ? "示例更改仅在本次使用期间有效。" : "删除后无法撤销，其他客户端也会同步此变更。"))
+            Text("将从\(store.sourceName)中删除“\(item.name)”（\(item.currency)）。"
+                 + (store.demo ? "示例更改仅在本次使用期间有效。" : store.isLocal ? "将从此 Mac 删除空账户，无法撤销。" : "删除后无法撤销，其他客户端也会同步此变更。"))
         }
         .alert("账户未能删除", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
@@ -111,8 +111,9 @@ struct AccountsView: View {
 
 struct LedgerDestination: View {
     let demo: Bool
+    let local: Bool
     var body: some View {
-        Label(demo ? "示例账本 · 本次有效" : "共享账本 · 其他客户端可见",
+        Label(demo ? "示例账本 · 本次有效" : local ? "本地账本 · 仅存于此 Mac" : "共享账本 · 其他客户端可见",
               systemImage: demo ? "book.closed" : "externaldrive.connected.to.line.below")
             .font(.callout).foregroundStyle(.secondary)
     }
@@ -146,7 +147,7 @@ private struct AccountEditor: View {
             HStack {
                 Text(original == nil ? "新增账户" : "编辑账户").font(.title2.bold())
                 Spacer()
-                LedgerDestination(demo: store.demo)
+                LedgerDestination(demo: store.demo, local: store.isLocal)
             }
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
                 GridRow {
@@ -175,7 +176,7 @@ private struct AccountEditor: View {
                 if saving { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(store.demo ? "保存" : "保存到共享账本") { save() }
+                Button(store.demo ? "保存" : "保存到" + store.sourceName) { save() }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                     .disabled(normalized.name.isEmpty || normalized.currency.isEmpty || normalized == original || !store.canEdit)
             }

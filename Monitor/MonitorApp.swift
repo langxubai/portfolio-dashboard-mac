@@ -96,6 +96,7 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
         }
         guard var current = engine else { return }
         current.status.recoverLegacy(saved.rules)
+        let origin = saved.sharedLedger?.isLocal == true ? "本地账本" : "共享账本"
         var settings = saved
         if let connection = saved.sharedLedger {
             do {
@@ -106,7 +107,7 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
             } catch {
                 guard saved == MonitorStore.settings(), !sleeping else { return }
                 // Never execute remote rules from a cache after a failed refresh.
-                current.status.sharedError = "共享规则拉取失败，本轮只检查本机规则。"
+                current.status.sharedError = "\(origin)规则读取失败，本轮只检查独立规则。"
             }
         } else {
             current.status.sharedError = nil
@@ -135,7 +136,7 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
         let assets = Set(rules.map(\.asset.id))
         let fresh = quotes.filter { MarketQuotes.isFresh($0.value, now: now) && current.status.quotes[$0.key] == $0.value }
         current.status.message = allowed ? "有效报价 \(fresh.count)/\(assets.count)" : "系统通知未获许可"
-        if current.status.sharedError != nil { current.status.message += " · 共享规则未同步" }
+        if current.status.sharedError != nil { current.status.message += " · \(origin)规则未更新" }
         guard save(current) else { return }
 
         var failed = 0
@@ -154,7 +155,7 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
                     confirmed = try? await AlertAPI.load(connection)
                     guard saved == MonitorStore.settings(), !sleeping else { return }
                     if let confirmed { current.status.observeShared(confirmed, at: Date()) }
-                    else { current.status.sharedError = "未能复核共享规则，已跳过本轮共享通知。" }
+                    else { current.status.sharedError = "未能复核\(origin)规则，已跳过本轮账本通知。" }
                     guard save(current) else { return }
                 }
                 guard confirmed?.contains(rule) == true, MarketQuotes.isFresh(quote) else { continue }
@@ -183,7 +184,7 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
                         try await AlertAPI.apply(.triggered(rule, accepted), connection: connection)
                         current.status.confirmWriteback(rule, at: accepted)
                     } catch {
-                        current.status.sharedError = "系统已接受通知，共享账本回写未确认。请核对触发历史和规则状态。"
+                        current.status.sharedError = "系统已接受通知，\(origin)回写未确认。请核对触发历史和规则状态。"
                     }
                     guard save(current) else { return }
                 }

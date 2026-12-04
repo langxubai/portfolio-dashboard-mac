@@ -53,18 +53,26 @@ struct AlertAPI {
     }
 
     static func load(_ connection: AlertConnection) async throws -> [MonitorRule] {
+        if connection.isLocal {
+            let database = try LocalDatabase()
+            return try database.transaction { try database.alertRules() }
+        }
         let api = try client(connection)
         defer { api.reader.session.invalidateAndCancel() }
         return try await api.load()
     }
 
     static func apply(_ change: AlertChange, connection: AlertConnection) async throws {
+        if connection.isLocal {
+            guard change.rule.project == "local" else { throw AlertAPIError.endpoint }
+            return try LocalDatabase().applyAlert(change)
+        }
         let api = try client(connection)
         defer { api.reader.session.invalidateAndCancel() }
         try await api.apply(change)
     }
 
-    private struct Row: Decodable, Identifiable {
+    struct Row: Decodable, Identifiable {
         let id: String
         let assetId: String?
         let ruleType, direction: String

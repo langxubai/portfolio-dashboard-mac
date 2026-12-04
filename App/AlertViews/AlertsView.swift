@@ -8,7 +8,7 @@ struct AlertsView: View {
     @Environment(\.scenePhase) private var phase
 
     private enum Tab: String, CaseIterable { case rules = "提醒规则", history = "触发历史" }
-    private enum Scope: String, CaseIterable { case all = "全部来源", shared = "共享账本", local = "仅本机" }
+    private enum Scope { case all, ledger, independent }
 
     @State private var tab = Tab.rules
     @State private var scope = Scope.all
@@ -23,6 +23,11 @@ struct AlertsView: View {
     private var connected: Bool {
         store.alertConnection != nil && store.alertConnection == remote.connection
     }
+    private var ledgerName: String {
+        if store.demo { return "账本规则" }
+        return store.isLocal ? "本地账本" : "共享账本"
+    }
+    private var independentName: String { store.isLocal ? "独立规则" : "仅本机" }
     private var locked: Bool { remote.busy || store.busy || !connected }
     private var names: [String: String] {
         Dictionary((store.snapshot?.assets ?? []).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
@@ -50,7 +55,7 @@ struct AlertsView: View {
                     Button {
                         issue = nil
                         Task { await remote.refresh() }
-                    } label: { Label("同步共享规则", systemImage: "arrow.triangle.2.circlepath") }
+                    } label: { Label(store.isLocal ? "刷新本地规则" : "同步共享规则", systemImage: "arrow.triangle.2.circlepath") }
                     .disabled(locked)
                 }
                 Button { adding = true } label: { Label("添加提醒", systemImage: "plus") }
@@ -69,10 +74,10 @@ struct AlertsView: View {
                     if tab == .rules {
                         let remoteRows = shared.filter { matches($0, term: term, names: catalogue) }
                         let localRows = local.filter { matches($0, term: term, names: catalogue) }
-                        if scope != .local {
+                        if scope != .independent {
                             ruleSection(true, rows: remoteRows, events: events, names: catalogue, filtering: !term.isEmpty)
                         }
-                        if scope != .shared {
+                        if scope != .ledger {
                             ruleSection(false, rows: localRows, events: events, names: catalogue, filtering: !term.isEmpty)
                         }
                     } else {
@@ -100,16 +105,18 @@ struct AlertsView: View {
         .onChange(of: remote.connection) {
             scope = .all
             selectedRule = nil
+            query = ""
+            problemsOnly = false
             issue = nil
             removing = nil
             adding = false
         }
         .onChange(of: tab) { if tab == .rules { selectedRule = nil } }
         .sheet(isPresented: $adding) {
-            RuleSheet(preferShared: connected && scope != .local) { isShared in
+            RuleSheet(preferShared: connected && scope != .independent) { isShared in
                 query = ""
                 tab = .rules
-                scope = isShared ? .shared : .local
+                scope = isShared ? .ledger : .independent
             }
         }
         .alert("移除这条提醒？", isPresented: Binding(get: { removing != nil },
@@ -121,9 +128,15 @@ struct AlertsView: View {
             }
         } message: { rule in
             Text("\(rule.asset.symbol) · \(rule.conditionText)\n" +
-                (rule.project == nil ? "将移除本机规则。" : "将从共享账本删除，其他客户端也会停止使用这条规则。") +
+                removalMessage(for: rule) +
                  "已在本机记录的历史仍可查阅。")
         }
+    }
+
+    private func removalMessage(for rule: MonitorRule) -> String {
+        if rule.project == nil { return store.isLocal ? "将移除这条独立规则。" : "将移除本机规则。" }
+        if rule.inLocalLedger { return "将从本地账本删除这条规则。" }
+        return "将从共享账本删除，其他客户端也会停止使用这条规则。"
     }
 
     private var controlPanel: some View {
@@ -154,19 +167,22 @@ struct AlertsView: View {
             }
             if connected {
                 HStack {
-                    Toggle("本机也检查共享规则", isOn: Binding(get: { remote.background }, set: { value in
+                    Toggle(store.isLocal ? "检查本地账本规则" : "本机也检查共享规则", isOn: Binding(get: { remote.background }, set: { value in
                         issue = nil
                         do { try remote.setBackground(value); monitor.refreshState() }
                         catch { issue = error.localizedDescription }
                     })).disabled(locked || monitor.processing)
                     Spacer()
-                    Text(remote.syncedAt.map { "上次同步 " + BoardStyle.time($0) } ?? "尚未同步共享规则")
+                    Text(remote.syncedAt.map { (store.isLocal ? "上次读取 " : "上次同步 ") + BoardStyle.time($0) }
+                        ?? (store.isLocal ? "尚未读取本地账本规则" : "尚未同步共享规则"))
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                Text("与 Docker 同时检查同一规则可能重复提醒。Mac 检查需要同时打开后台监控。")
+                Text(store.isLocal
+                    ? "开启后台监控后，助手会联网查询独立规则所需的行情。勾选后也会检查本地账本中的规则。"
+                    : "与 Docker 同时检查同一规则可能重复提醒。Mac 检查需要同时打开后台监控。")
                     .font(.callout).foregroundStyle(.secondary)
                 if remote.background, let problem = monitor.status.sharedError {
-                    Label(problem, systemImage: "icloud.slash").foregroundStyle(.orange).font(.callout)
+                    Label(problem, systemImage: store.isLocal ? "exclamationmark.triangle" : "icloud.slash").foregroundStyle(.orange).font(.callout)
                 }
             }
             if expanded {
@@ -202,7 +218,9 @@ struct AlertsView: View {
                     .buttonStyle(.link)
             } else {
                 Picker("来源", selection: $scope) {
-                    ForEach(Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    Text("全部来源").tag(Scope.all)
+                    Text(ledgerName).tag(Scope.ledger)
+                    Text(independentName).tag(Scope.independent)
                 }.labelsHidden().frame(width: 122)
                 BoardSearch(query: $query)
             }
@@ -218,27 +236,28 @@ struct AlertsView: View {
             || names[rule.asset.id]?.localizedCaseInsensitiveContains(term) == true
     }
 
-    private func ruleSection(_ cloud: Bool, rows: [MonitorRule], events: [AlertEvent],
+    private func ruleSection(_ ledger: Bool, rows: [MonitorRule], events: [AlertEvent],
                              names: [String: String], filtering: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let title = ledger ? ledgerName : (store.isLocal ? "独立规则" : "本机规则")
+        let icon = ledger ? (store.isLocal || store.demo ? "internaldrive" : "icloud") : "desktopcomputer"
+        return VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Label(cloud ? "共享规则" : "本机规则", systemImage: cloud ? "icloud" : "desktopcomputer")
+                Label(title, systemImage: icon)
                     .font(.headline)
                 Text("\(rows.count) 条").font(.callout).foregroundStyle(.secondary)
             }
-            if cloud && !connected {
-                Text(store.demo ? "连接自己的账本后，可查看和管理 Supabase 提醒。" : "等待账本连接后同步提醒。")
+            if ledger && !connected {
+                Text(store.demo ? "打开本地账本或连接共享账本后，可管理其中的提醒。" : "正在打开账本，请稍候。")
                     .foregroundStyle(.secondary)
             } else if rows.isEmpty {
-                Text(filtering ? "未找到匹配的提醒。" : (cloud && remote.busy ? "正在读取共享规则…" :
-                      (cloud && remote.issue != nil ? "暂时无法读取共享规则，请重新同步。" : "还没有\(cloud ? "共享" : "本机")规则。")))
+                Text(emptyRules(ledger: ledger, filtering: filtering))
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(rows) { rule in
                     Divider()
                     let last = events.first { $0.rule.historyID == rule.historyID && $0.rule.project == rule.project }
                     AlertRuleRow(rule: rule, name: names[rule.asset.id], latest: last, checkingShared: remote.background,
-                                 locked: cloud ? locked : monitor.processing,
+                                 locked: ledger ? locked : monitor.processing,
                                  showHistory: {
                                      selectedRule = rule
                                      problemsOnly = false
@@ -252,17 +271,27 @@ struct AlertsView: View {
         .background(.background, in: RoundedRectangle(cornerRadius: 12))
     }
 
+    private func emptyRules(ledger: Bool, filtering: Bool) -> String {
+        if filtering { return "未找到匹配的提醒。" }
+        if !ledger { return store.isLocal ? "还没有独立规则。" : "还没有本机规则。" }
+        if remote.busy { return "正在读取\(ledgerName)规则…" }
+        if remote.issue != nil { return "暂时无法读取\(ledgerName)规则，请刷新重试。" }
+        return "\(ledgerName)中还没有提醒规则。"
+    }
+
     private func history(_ events: [AlertEvent], term: String, names: [String: String]) -> some View {
         let rows = events.filter { event in
             guard !problemsOnly || event.outcome.isProblem else { return false }
             if let selectedRule {
                 return event.rule.historyID == selectedRule.historyID && event.rule.project == selectedRule.project
             }
-            guard scope == .all || (scope == .local) == (event.rule.project == nil) else { return false }
+            guard scope == .all || (scope == .independent) == (event.rule.project == nil) else { return false }
             return matches(event.rule, term: term, names: names)
         }
         return LazyVStack(alignment: .leading, spacing: 10) {
-            Text("按触发时间从新到旧排列。共享表只提供最近一次触发，本机保留每次同步观察到的记录。系统已受理不代表横幅已显示。")
+            Text(store.isLocal
+                ? "本地账本与独立规则的记录按时间倒序排列。导入的规则只能显示上次触发时间，系统受理通知后仍可能不显示横幅。"
+                : "按触发时间从新到旧排列。共享表只提供最近一次触发，本机保留每次同步观察到的记录。系统已受理不代表横幅已显示。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if rows.isEmpty {
                 ContentUnavailableView("暂无匹配的触发记录", systemImage: "clock",

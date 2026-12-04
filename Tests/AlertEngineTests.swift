@@ -14,6 +14,23 @@ final class AlertEngineTests: XCTestCase {
                     project: "example.supabase.co")
     }
 
+    func testLocalImportDoesNotInheritCloudRuntimeForIdenticalIDs() {
+        let cloud = shared()
+        var local = cloud
+        local.project = "local"
+        var state = MonitorStatus()
+        state.observeShared([cloud], at: now)
+        state.lastTriggered[cloud.id] = now
+        state.triggeredQuoteDates[cloud.id] = now
+        state.quotes[cloud.asset.id] = sample(12)
+        state.history = [.init(rule: cloud, at: now, quote: sample(12), baseline: nil, outcome: .accepted)]
+        state.observeShared([local], at: now)
+        XCTAssertNil(state.lastTriggered[local.id])
+        XCTAssertNil(state.triggeredQuoteDates[local.id])
+        XCTAssertNil(state.quotes[local.asset.id])
+        XCTAssertEqual(state.history.first?.rule.project, cloud.project)
+    }
+
     func testAmountAndPercentageUseDifferentUnitsAndPreserveMatchedEvidence() throws {
         for (kind, value) in [(MonitorKind.amountUp, 205), (.amountDown, 195)] {
             let amount = shared(kind)

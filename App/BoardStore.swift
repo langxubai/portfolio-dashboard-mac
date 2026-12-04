@@ -7,6 +7,7 @@ final class BoardStore: ObservableObject {
 
     @Published var snapshot: PortfolioSnapshot?
     @Published var connectedFile: URL?
+    @Published private(set) var isLocal = false
     @Published var busy = false
     @Published private(set) var saving = false
     @Published private(set) var needsReload = false
@@ -17,17 +18,39 @@ final class BoardStore: ObservableObject {
     private var demoData: LedgerData?
     private var project: URL?
 
-    init() {
-        if !CommandLine.arguments.contains("--demo"),
-           let path = UserDefaults.standard.string(forKey: "ledgerPath") {
-            connectedFile = URL(fileURLWithPath: path)
-        } else {
-            resetDemo()
-        }
+    private struct Source: Codable, Equatable {
+        let local: Bool
+        let cloudFile: String?
     }
 
-    var demo: Bool { connectedFile == nil }
+    init() {
+        if CommandLine.arguments.contains("--demo") { resetDemo(); return }
+        let url = MonitorStore.folder.appendingPathComponent("source.json")
+        if FileManager.default.fileExists(atPath: url.path) {
+            do {
+                let saved = try JSONDecoder().decode(Source.self, from: Data(contentsOf: url))
+                if saved.local { isLocal = true }
+                else if let path = saved.cloudFile { connectedFile = URL(fileURLWithPath: path) }
+                else { resetDemo() }
+            } catch {
+                resetDemo()
+                self.error = "无法读取上次的账本选择。请在「账本与数据」中重新选择，原账本文件仍保留。"
+            }
+        } else if let path = UserDefaults.standard.string(forKey: "ledgerPath") {
+            // Respect an existing user's explicit connection. New installs start offline.
+            connectedFile = URL(fileURLWithPath: path)
+        } else { isLocal = true }
+    }
+
+    private func remember(_ source: Source) throws {
+        try MonitorStore.write(source, to: "source.json")
+        UserDefaults.standard.removeObject(forKey: "ledgerPath")
+    }
+
+    var demo: Bool { !isLocal && connectedFile == nil }
+    var sourceName: String { isLocal ? "本地账本" : (demo ? "示例账本" : "共享账本") }
     var alertConnection: AlertConnection? {
+        if isLocal, snapshot != nil { return .local }
         guard let file = connectedFile, let host = project?.host?.lowercased(), snapshot != nil else { return nil }
         return AlertConnection(path: file.path, project: host)
     }
@@ -44,12 +67,15 @@ final class BoardStore: ObservableObject {
     @discardableResult
     func useDemo() -> Bool {
         guard !busy else { return false }
-        do { try detachSharedMonitor(unless: nil) }
+        do {
+            try detachSharedMonitor(unless: nil)
+            try remember(Source(local: false, cloudFile: nil))
+        }
         catch {
             self.error = "无法停止共享规则监控，请检查本机设置后再断开。"
             return false
         }
-        UserDefaults.standard.removeObject(forKey: "ledgerPath")
+        isLocal = false
         connectedFile = nil
         resetDemo()
         chat = ChatHistory()
@@ -66,7 +92,32 @@ final class BoardStore: ObservableObject {
         try MonitorStore.saveSettings(config)
     }
 
-    func sync(file: URL? = nil) async {
+    func openLocal(refreshMarket: Bool = false) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        error = nil
+        notice = nil
+        do {
+            let latest = try await Task.detached {
+                let database = try LocalDatabase()
+                return try database.transaction { try database.ledger().snapshot(at: .now) }
+            }.value
+            try detachSharedMonitor(unless: .local)
+            if !isLocal || snapshot == nil { try remember(Source(local: true, cloudFile: nil)) }
+            if !isLocal { chat = ChatHistory(); sourceRevision = UUID() }
+            isLocal = true
+            connectedFile = nil
+            project = nil
+            demoData = nil
+            needsReload = false
+            snapshot = latest
+            if refreshMarket { await refreshQuotes(latest) }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func sync(file: URL? = nil, refreshMarket: Bool = true) async {
+        if file == nil && isLocal { await openLocal(refreshMarket: refreshMarket); return }
         guard !busy, let path = file ?? connectedFile else { return }
         busy = true
         defer { busy = false }
@@ -76,6 +127,7 @@ final class BoardStore: ObservableObject {
             let loaded = try await LedgerProcess.read(file: path)
             let next = loaded.project.host.map { AlertConnection(path: path.path, project: $0.lowercased()) }
             try detachSharedMonitor(unless: next)
+            try remember(Source(local: false, cloudFile: path.path))
             var latest = loaded.snapshot
             if connectedFile != path || loaded.project != project {
                 chat = ChatHistory()
@@ -87,7 +139,7 @@ final class BoardStore: ObservableObject {
             needsReload = false
             demoData = nil
             connectedFile = path
-            UserDefaults.standard.set(path.path, forKey: "ledgerPath")
+            isLocal = false
             snapshot = latest
             await refreshQuotes(latest)
         } catch {
@@ -104,7 +156,19 @@ final class BoardStore: ObservableObject {
         notice = nil
         defer { busy = false; saving = false }
 
-        if let path = connectedFile {
+        if isLocal {
+            try await Task.detached { try LocalDatabase().save(change) }.value
+            do {
+                snapshot = try await Task.detached {
+                    let database = try LocalDatabase()
+                    return try database.transaction { try database.ledger().snapshot(at: .now) }
+                }.value
+            } catch {
+                needsReload = true
+                self.error = "已写入本地账本，暂时无法读回。请重新打开账本核对，勿重复提交。"
+                return
+            }
+        } else if let path = connectedFile {
             guard let project else { throw BoardError("请先重新连接账本。") }
             try await LedgerProcess.write(file: path, project: project, change: change)
             // A failed read after a confirmed write must never reopen the same
@@ -144,6 +208,14 @@ final class BoardStore: ObservableObject {
         async let quotesTask = MarketQuotes.fetch(Array(assets))
         async let fxTask = ReferenceRates.fetch(for: Set(base.holdings.map(\.currency)))
         let (quotes, fx) = await (quotesTask, fxTask)
+        if isLocal {
+            let rates = fx?.rates.filter { $0.value > 0 }.mapValues { 1 / $0 } ?? [:]
+            do {
+                try await Task.detached {
+                    try LocalDatabase().cache(quotes: quotes, rates: rates, at: .now, rateAsOf: fx?.date)
+                }.value
+            } catch { self.error = "本轮行情未保存到本地账本。\(error.localizedDescription)" }
+        }
         var updated = Set<String>()
         var missingRates = Set<String>()
         for i in latest.holdings.indices {
@@ -169,7 +241,7 @@ final class BoardStore: ObservableObject {
         latest.asOf = .now
         snapshot = latest
         let unavailable = assets.count - updated.count
-        var info = "已同步账本"
+        var info = isLocal ? "已刷新本地账本" : "已同步账本"
         if !assets.isEmpty { info += " · 已获取 \(updated.count)/\(assets.count) 个标的报价" }
         if unavailable > 0 { info += " · 其余保留原行情状态" }
         if let fx { info += " · 参考汇率 \(fx.date)" }

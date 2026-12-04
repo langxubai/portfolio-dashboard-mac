@@ -48,7 +48,7 @@ struct TransactionSheet: View {
             HStack {
                 Text("记一笔交易").font(.title2.bold())
                 Spacer()
-                LedgerDestination(demo: store.demo)
+                LedgerDestination(demo: store.demo, local: store.isLocal)
             }
             if ready {
                 selections
@@ -91,7 +91,7 @@ struct TransactionSheet: View {
                 errorText = nil
             }.environmentObject(store)
         }
-        .alert("写入共享账本？", isPresented: Binding(get: { confirmation != nil },
+        .alert("写入" + store.sourceName + "？", isPresented: Binding(get: { confirmation != nil },
                                                 set: { if !$0 { confirmation = nil } }),
                presenting: confirmation) { trade in
             Button("取消", role: .cancel) {}
@@ -100,7 +100,7 @@ struct TransactionSheet: View {
             Text((account?.name ?? "") + " · " + operation + " " + (asset?.symbol ?? "")
                  + "\n" + equation(trade.price, trade.quantity)
                  + "\n" + timestamp(trade.tradeTime) + " " + zoneID
-                 + "\n仅记录交易，其他客户端同步后可见。")
+                 + (store.isLocal ? "\n只在此 Mac 记账，不向券商下单。" : "\n仅记录交易，其他客户端同步后可见。"))
         }
     }
 
