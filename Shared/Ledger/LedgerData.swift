@@ -40,7 +40,7 @@ struct LedgerData {
     }
 
     var accounts: [Account]
-    let assets: [Asset]
+    var assets: [Asset]
     var trades: [Trade]
     let manual: [Manual]
     let quotes: [Quote]

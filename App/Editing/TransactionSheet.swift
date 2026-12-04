@@ -3,7 +3,14 @@ import SwiftUI
 struct TransactionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: BoardStore
-    let snapshot: PortfolioSnapshot
+    let initial: PortfolioSnapshot
+    init(snapshot: PortfolioSnapshot) { initial = snapshot }
+    private var snapshot: PortfolioSnapshot { store.snapshot ?? initial }
+    private struct AssetRequest: Identifiable {
+        let id = UUID()
+        let query: String
+    }
+    @State private var adding: AssetRequest?
 
     @State private var tradeID = UUID().uuidString.lowercased()
     @State private var accountID = ""
@@ -26,7 +33,7 @@ struct TransactionSheet: View {
     private var account: LedgerAccount? { snapshot.accounts.first { $0.id == accountID } }
     private var asset: LedgerAsset? { snapshot.assets.first { $0.id == assetID } }
     private var operation: String { kind == "BUY" ? "买入" : kind == "SELL" ? "卖出" : "分红" }
-    private var ready: Bool { !snapshot.accounts.isEmpty && !snapshot.assets.isEmpty }
+    private var ready: Bool { !snapshot.accounts.isEmpty }
     private var valuesFilled: Bool {
         (basis == .quantityAmount || !price.isEmpty) && (basis == .priceAmount || !quantity.isEmpty)
             && (basis == .priceQuantity || !amount.isEmpty)
@@ -49,9 +56,12 @@ struct TransactionSheet: View {
                 fields
                 summary
             } else {
-                Text(snapshot.accounts.isEmpty ? "请先在“账户管理”中新增账户，再录入交易。"
-                     : "账本里还没有资产，请先在原版的资产管理中添加资产，再同步账本。")
+                Text("请先在“账户管理”中新增账户，再录入交易。")
                     .foregroundStyle(.secondary).padding(.vertical, 18)
+            }
+            if store.needsReload {
+                Text("资产已写入，读回失败。请关闭此窗口并按 ⌘R 刷新，勿重复添加。")
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if let errorText {
                 Label(errorText, systemImage: "exclamationmark.triangle")
@@ -74,6 +84,12 @@ struct TransactionSheet: View {
             if time.isEmpty { setNow() }
             if snapshot.accounts.count == 1 { accountID = snapshot.accounts[0].id }
             if snapshot.assets.count == 1 { assetID = snapshot.assets[0].id }
+        }
+        .sheet(item: $adding) { request in
+            AssetEditor(initialQuery: request.query) { item in
+                assetID = item.id
+                errorText = nil
+            }.environmentObject(store)
         }
         .alert("写入共享账本？", isPresented: Binding(get: { confirmation != nil },
                                                 set: { if !$0 { confirmation = nil } }),
@@ -109,7 +125,16 @@ struct TransactionSheet: View {
             }
             GridRow {
                 Text("资产")
-                AssetPicker(assets: snapshot.assets, selection: $assetID)
+                HStack(spacing: 8) {
+                    if !snapshot.assets.isEmpty {
+                        AssetPicker(assets: snapshot.assets, selection: $assetID) { query in
+                            adding = AssetRequest(query: query)
+                        }
+                    }
+                    Button { adding = AssetRequest(query: "") } label: {
+                        Label("添加资产", systemImage: "plus")
+                    }.help("联网搜索名称或代码，也可手动添加").disabled(!store.canEdit)
+                }
             }
             GridRow {
                 Text("交易时区")
@@ -246,6 +271,7 @@ struct TransactionSheet: View {
 private struct AssetPicker: View {
     let assets: [LedgerAsset]
     @Binding var selection: String
+    let add: (String) -> Void
     @State private var open = false
     @State private var query = ""
     @FocusState private var focused: Bool
@@ -273,7 +299,7 @@ private struct AssetPicker: View {
         }
         .popover(isPresented: $open) {
             VStack(spacing: 10) {
-                TextField("搜索名称或代码", text: $query)
+                TextField("搜索账本里的名称或代码", text: $query)
                     .textFieldStyle(.roundedBorder).focused($focused)
                     .onSubmit { if let item = filtered.first { choose(item) } }
                 List(filtered) { item in
@@ -288,7 +314,15 @@ private struct AssetPicker: View {
                     }.buttonStyle(.plain)
                 }
                 .listStyle(.plain)
-                .overlay { if filtered.isEmpty { Text("没有匹配的资产").foregroundStyle(.secondary) } }
+                .overlay { if filtered.isEmpty { Text("账本里没有匹配的资产").foregroundStyle(.secondary) } }
+                Divider()
+                Button {
+                    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    open = false
+                    add(term)
+                } label: {
+                    Label("联网搜索并添加资产…", systemImage: "globe")
+                }.help("只把上方搜索词发送给行情服务")
             }
             .padding(12).frame(width: 388, height: 262)
             .onAppear { focused = true }

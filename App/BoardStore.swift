@@ -109,6 +109,7 @@ final class BoardStore: ObservableObject {
         }
         let message: String
         switch change {
+        case .createAsset(let asset): message = "已添加资产 · \(asset.symbol) \(asset.name)"
         case .createAccount: message = "已新增账户"
         case .updateAccount: message = "已更新账户"
         case .deleteAccount: message = "已删除空账户"

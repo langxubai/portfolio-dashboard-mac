@@ -8,6 +8,8 @@ private let tradeID = "33333333-3333-4333-a333-333333333333"
 private let emptyAccount = LedgerAccount(id: accountID, name: "日常+A & B", currency: "CNY")
 private let renamed = LedgerAccount(id: accountID, name: "新名称", currency: "USD")
 private let newAccount = LedgerAccount(id: "44444444-4444-4444-a444-444444444444", name: "新账户", currency: "USD")
+private let newAsset = LedgerAsset(id: "55555555-5555-4555-a555-555555555555", symbol: "000011",
+                                   name: "测试资产", assetType: "FundCN", currency: "CNY")
 private let buy = NewTrade(id: tradeID, accountID: accountID, assetID: assetID, tradeType: "BUY",
                            tradeTime: Date(timeIntervalSince1970: 1_700_000_000),
                            quantity: 3, price: Decimal(string: "19.0234")!)
@@ -37,6 +39,41 @@ final class WriterTests: XCTestCase {
         let create = try api.makeRequest(.createAccount(newAccount))
         let account = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(create.httpBody)) as? [String: String])
         XCTAssertEqual(account, ["id": newAccount.id, "name": newAccount.name, "currency": newAccount.currency])
+    }
+
+    func testAssetCreateBodyReceiptAndReplay() async throws {
+        let api = try writer("asset")
+        let change = LedgerChange.createAsset(newAsset)
+        let request = try api.makeRequest(change)
+        XCTAssertEqual(request.url?.path, "/rest/v1/assets")
+        XCTAssertEqual(request.httpMethod, "POST")
+        let payload = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
+        XCTAssertEqual(payload, ["id": newAsset.id, "symbol": "000011", "name": "测试资产",
+                                  "asset_type": "FundCN", "currency": "CNY"])
+        try await api.apply(change)
+        try await writer("saved").apply(.createAsset(.init(id: assetID, symbol: "X", name: "测试",
+                                                           assetType: "Stock", currency: "CNY")))
+        do {
+            try await writer("saved").apply(.createAsset(.init(id: assetID, symbol: "X", name: "改名",
+                                                               assetType: "Stock", currency: "CNY")))
+            XCTFail("Reusing an ID must not overwrite an asset")
+        } catch LedgerWriteIssue.assetConflict {}
+    }
+
+    func testAssetCollisionAndUnknownReceipt() async throws {
+        let change = LedgerChange.createAsset(newAsset)
+        for (route, expected) in [("conflict", LedgerWriteIssue.assetConflict),
+                                  ("wrongreceipt", .unknown), ("denied", .denied)] {
+            do {
+                try await writer(route).apply(change)
+                XCTFail("Asset insert should have failed")
+            } catch let issue as LedgerWriteIssue { XCTAssertEqual(issue, expected) }
+        }
+        do {
+            try await writer("saved").apply(.createAsset(.init(id: newAsset.id, symbol: "X", name: "测试",
+                                                               assetType: "Stock", currency: "CNY")))
+            XCTFail("A duplicated symbol must be rejected before POST")
+        } catch is InvalidChange {}
     }
 
     func testCreationRecordAndOptimisticUpdate() async throws {
@@ -96,6 +133,7 @@ private final class WriterStub: URLProtocol {
         var headers = ["Content-Type": "application/json"]
         var body: String
         if request.httpMethod == "GET" {
+            if route == "asset" { XCTAssertEqual(path, "assets") }
             switch path {
             case "accounts": body = #"[{"id":"\#(accountID)","name":"日常+A & B","currency":"CNY"}]"#
             case "assets": body = #"[{"id":"\#(assetID)","symbol":"X","name":"测试","asset_type":"Stock","currency":"CNY"}]"#
@@ -126,9 +164,10 @@ private final class WriterStub: URLProtocol {
                     body = route == "stale" ? "[]" : #"[{"id":"\#(accountID)"}]"#
                 } else {
                     XCTAssertEqual(request.httpMethod, "POST")
-                    XCTAssertTrue(["accounts", "transactions"].contains(path))
+                    XCTAssertTrue(["accounts", "assets", "transactions"].contains(path))
                     status = 201
-                    let id = path == "accounts" || route == "wrongreceipt" ? newAccount.id : tradeID
+                    let id = path == "accounts" || route == "wrongreceipt" ? newAccount.id
+                        : (path == "assets" ? newAsset.id : tradeID)
                     body = #"[{"id":"\#(id)"}]"#
                 }
                 if let code = ["denied": 403, "conflict": 409, "ambiguous": 503][route] {

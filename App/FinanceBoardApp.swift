@@ -6,6 +6,7 @@ enum Page: String, CaseIterable, Identifiable {
     case performance = "收益分析"
     case records = "交易记录"
     case accounts = "账户管理"
+    case assets = "资产管理"
     case alerts = "价格提醒"
     case assistant = "问我的持仓"
     var id: String { rawValue }
@@ -16,6 +17,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .performance: "chart.xyaxis.line"
         case .records: "list.bullet.rectangle"
         case .accounts: "wallet.pass"
+        case .assets: "square.stack.3d.up"
         case .alerts: "bell"
         case .assistant: "bubble.left.and.text.bubble.right"
         }
@@ -63,7 +65,7 @@ struct RootView: View {
         NavigationSplitView {
             List(selection: $page) {
                 Section("投资组合") {
-                    ForEach([Page.overview, .holdings, .performance, .records, .accounts]) { item in
+                    ForEach([Page.overview, .holdings, .performance, .records, .assets, .accounts]) { item in
                         Label(item.rawValue, systemImage: item.icon).tag(item)
                     }
                 }
@@ -151,6 +153,7 @@ struct RootView: View {
             case .performance: PerformanceView(snapshot: snapshot)
             case .records: RecordsView(snapshot: snapshot)
             case .accounts: AccountsView(snapshot: snapshot)
+            case .assets: AssetsView(snapshot: snapshot)
             case .assistant: ChatView(snapshot: snapshot, history: store.chat).id(store.sourceRevision)
             case .alerts: EmptyView()
             }

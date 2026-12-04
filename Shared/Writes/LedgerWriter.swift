@@ -1,13 +1,14 @@
 import Foundation
 
 enum LedgerWriteIssue: LocalizedError, Equatable {
-    case endpoint, invalidID, changed, denied, rejected, unknown, missingDeleteFunction
+    case endpoint, invalidID, changed, denied, rejected, unknown, missingDeleteFunction, assetConflict
 
     var errorDescription: String? {
         switch self {
         case .endpoint: return "写入仅支持 Supabase 项目的 HTTPS 根地址（项目编号.supabase.co）。"
         case .invalidID: return "账户、资产或流水编号无效，请同步账本后重试。"
         case .changed: return "账本已变化或账户已有流水。请同步后核对记录。"
+        case .assetConflict: return "资产代码或编号已存在，请刷新后从资产目录选择，避免重复添加。"
         case .denied: return "账本拒绝写入，请核对所选配置文件的写入权限。"
         case .rejected: return "账本未接受这次变更，请核对输入内容与关联记录。"
         case .unknown: return "暂时无法确认保存结果。请先同步并核对账本，避免重复录入。"
@@ -39,8 +40,21 @@ struct LedgerWriter {
         try await LedgerWriter(config: config, session: session).apply(change)
     }
 
-    func apply(_ change: LedgerChange) async throws {
-        // Check the latest books independently of quotes, FX and local cached positions.
+    /// Return false only when this exact request was already committed.
+    private func needsWrite(_ change: LedgerChange) async throws -> Bool {
+        if case .createAsset(let asset) = change {
+            // A catalogue insert does not depend on positions or transaction history.
+            let existing: [LedgerAsset] = try await reader.read("assets", fields: "id,symbol,name,asset_type,currency")
+            if let saved = existing.first(where: { $0.id.caseInsensitiveCompare(asset.id) == .orderedSame }) {
+                guard saved.symbol == asset.symbol, saved.name == asset.name,
+                      saved.assetType == asset.assetType, saved.currency == asset.currency else {
+                    throw LedgerWriteIssue.assetConflict
+                }
+                return false
+            }
+            try asset.validateCreation(existing: existing)
+            return true
+        }
         async let accounts: [LedgerData.Account] = reader.read("accounts", fields: "id,name,currency")
         async let assets: [LedgerData.Asset] = reader.read("assets", fields: "id,symbol,name,asset_type,currency")
         async let trades: [LedgerData.Trade] = reader.read(
@@ -58,18 +72,23 @@ struct LedgerWriter {
                       saved.tradeType == trade.tradeType, saved.quantity == trade.quantity,
                       saved.price == trade.price, abs(saved.tradeTime.timeIntervalSince(trade.tradeTime)) < 0.001
                 else { throw LedgerWriteIssue.changed }
-                return
+                return false
             }
         case .createAccount(let account):
             if let saved = ledger.accounts.first(where: { $0.id == account.id }) {
                 guard saved.name == account.name, saved.currency == account.currency else {
                     throw LedgerWriteIssue.changed
                 }
-                return
+                return false
             }
         default: break
         }
         try change.validate(in: ledger.snapshot(at: Date()))
+        return true
+    }
+
+    func apply(_ change: LedgerChange) async throws {
+        guard try await needsWrite(change) else { return }
         let request = try makeRequest(change)
         try Task.checkCancellation()
         let data: Data
@@ -85,7 +104,9 @@ struct LedgerWriter {
         case 200..<300: break
         case 401, 403: throw LedgerWriteIssue.denied
         case 404 where request.url?.path.contains("/rpc/") == true: throw LedgerWriteIssue.missingDeleteFunction
-        case 409: throw LedgerWriteIssue.changed
+        case 409:
+            if case .createAsset = change { throw LedgerWriteIssue.assetConflict }
+            throw LedgerWriteIssue.changed
         case 408, 500...599: throw LedgerWriteIssue.unknown
         case 400..<500: throw LedgerWriteIssue.rejected
         default: throw LedgerWriteIssue.unknown
@@ -116,6 +137,10 @@ struct LedgerWriter {
         let body: Data
         var query = [URLQueryItem(name: "select", value: "id")]
         switch change {
+        case .createAsset(let asset):
+            url = endpoint.appending(component: "assets")
+            body = try encoder.encode(["id": asset.id, "symbol": asset.symbol, "name": asset.name,
+                                       "asset_type": asset.assetType, "currency": asset.currency])
         case .createAccount(let account):
             url = endpoint.appending(component: "accounts")
             body = try encoder.encode(["id": account.id, "name": account.name, "currency": account.currency])
@@ -175,6 +200,7 @@ struct LedgerWriter {
 private extension LedgerChange {
     var rowID: String {
         switch self {
+        case .createAsset(let asset): return asset.id
         case .record(let trade): return trade.id
         case .createAccount(let account), .updateAccount(let account, _), .deleteAccount(let account):
             return account.id

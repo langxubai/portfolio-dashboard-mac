@@ -29,6 +29,36 @@ extension PortfolioSnapshot {
     }
 }
 
+extension LedgerAsset {
+    func validateCreation(existing: [LedgerAsset]) throws {
+        guard !id.isEmpty, !existing.contains(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }) else {
+            throw InvalidChange("资产编号已存在或无效，请刷新资产目录后核对。")
+        }
+        guard Self.supportedTypes.contains(assetType) else { throw InvalidChange("请选择有效的资产类型。") }
+        guard !name.isEmpty, name.unicodeScalars.count <= 255,
+              name == name.trimmingCharacters(in: .whitespacesAndNewlines),
+              name.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw InvalidChange("资产名称须为 1 至 255 个字符，首尾不能有空格，也不能包含换行。")
+        }
+        guard !symbol.isEmpty, symbol.unicodeScalars.count <= 50,
+              symbol.rangeOfCharacter(from: .controlCharacters) == nil,
+              symbol == Self.canonicalSymbol(symbol) else {
+            throw InvalidChange("资产代码须为 1 至 50 个字符，请核对大小写、空格和市场后缀。")
+        }
+        guard currency.utf8.count == 3, currency.utf8.allSatisfy({ (65...90).contains($0) }) else {
+            throw InvalidChange("币种请用三位大写字母，例如 CNY、USD。")
+        }
+        if assetType == "FundCN" {
+            guard symbol.utf8.count == 6, symbol.utf8.allSatisfy({ (48...57).contains($0) }) else {
+                throw InvalidChange("中国场外基金请使用 6 位数字代码，保留开头的零。")
+            }
+        }
+        guard !existing.contains(where: { Self.canonicalSymbol($0.symbol) == symbol }) else {
+            throw InvalidChange("资产代码已存在，请从资产目录中选择，多个账户可共用同一资产。")
+        }
+    }
+}
+
 extension LedgerChange {
     func validate(in snapshot: PortfolioSnapshot, now: Date = Date()) throws {
         func checkDetails(_ account: LedgerAccount) throws {
@@ -50,6 +80,8 @@ extension LedgerChange {
         }
 
         switch self {
+        case .createAsset(let asset):
+            try asset.validateCreation(existing: snapshot.assets)
         case .createAccount(let account):
             guard !account.id.isEmpty, account.transactionCount == 0,
                   !snapshot.accounts.contains(where: { $0.id.caseInsensitiveCompare(account.id) == .orderedSame }) else {
@@ -109,6 +141,9 @@ extension LedgerData {
     mutating func apply(_ change: LedgerChange, at now: Date) throws {
         try change.validate(in: snapshot(at: now), now: now)
         switch change {
+        case .createAsset(let asset):
+            assets.append(.init(id: asset.id, symbol: asset.symbol, name: asset.name,
+                                assetType: asset.assetType, currency: asset.currency))
         case .createAccount(let account):
             accounts.append(.init(id: account.id, name: account.name, currency: account.currency))
         case .updateAccount(let before, let after):
