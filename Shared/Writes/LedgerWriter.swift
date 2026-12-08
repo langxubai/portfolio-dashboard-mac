@@ -88,6 +88,7 @@ struct LedgerWriter {
     }
 
     func apply(_ change: LedgerChange) async throws {
+        if case .updateTrade = change { throw LedgerWriteIssue.rejected }
         guard try await needsWrite(change) else { return }
         let request = try makeRequest(change)
         try Task.checkCancellation()
@@ -154,6 +155,8 @@ struct LedgerWriter {
                 URLQueryItem(name: "currency", value: "eq." + old.currency)
             ]
             body = try encoder.encode(["name": new.name, "currency": new.currency])
+        case .updateTrade:
+            throw LedgerWriteIssue.rejected
         case .record(let trade):
             guard let kind = TradeKind(rawValue: trade.tradeType), !kind.dividendShares else {
                 throw InvalidChange("共享账本不支持这种交易类型。")
@@ -204,7 +207,7 @@ private extension LedgerChange {
     var rowID: String {
         switch self {
         case .createAsset(let asset): return asset.id
-        case .record(let trade): return trade.id
+        case .record(let trade), .updateTrade(_, let trade): return trade.id
         case .createAccount(let account), .updateAccount(let account, _), .deleteAccount(let account):
             return account.id
         }

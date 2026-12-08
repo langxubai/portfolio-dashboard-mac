@@ -2,6 +2,18 @@ import XCTest
 @testable import FinanceCore
 
 final class TradeInputTests: XCTestCase {
+    func testEditingPreservesFractionalSecondsAndRepeatedWallTimeUntilChanged() throws {
+        let old = try XCTUnwrap(LedgerDates.parse("2025-11-02T06:15:30.123456Z"))
+        let ny = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        for zone in [ny, .gmt] {
+            let label = TradeInput.timeText(old, zone: zone)
+            XCTAssertEqual(try TradeInput.instant(day: old, time: label, zone: zone, preserving: old), old)
+        }
+        XCTAssertThrowsError(try TradeInput.instant(day: old, time: "01:15:31", zone: ny, preserving: old))
+        XCTAssertEqual(try TradeInput.instant(day: old, time: "06:15:31", zone: .gmt, preserving: old),
+                       LedgerDates.parse("2025-11-02T06:15:31Z"))
+    }
+
     func testShareDividendOnlyTakesPositiveUnits() throws {
         let bonus = try TradeInput(dividendShares: " 0.00000001 ")
         XCTAssertEqual(bonus.quantity, Decimal(string: "0.00000001"))

@@ -106,34 +106,7 @@ extension LedgerChange {
             }
         }
 
-        switch self {
-        case .createAsset(let asset):
-            try asset.validateCreation(existing: snapshot.assets)
-        case .createAccount(let account):
-            guard !account.id.isEmpty, account.transactionCount == 0,
-                  !snapshot.accounts.contains(where: { $0.id.caseInsensitiveCompare(account.id) == .orderedSame }) else {
-                throw InvalidChange("账户编号已存在或无效，请同步后核对。")
-            }
-            try checkDetails(account)
-        case .updateAccount(let before, let after):
-            guard before.id == after.id, snapshot.accounts.contains(before) else {
-                throw InvalidChange("账户已经发生变化，请重新同步后编辑。")
-            }
-            try checkDetails(after)
-        case .deleteAccount(let account):
-            guard let current = snapshot.accounts.first(where: { $0.id == account.id }) else {
-                throw InvalidChange("未找到账户，请重新同步。")
-            }
-            guard current.transactionCount == 0 else {
-                throw InvalidChange("此账户已有交易记录，即使已清仓也不能删除。")
-            }
-            guard current == account else { throw InvalidChange("账户已发生变化，请重新同步后确认。") }
-        case .record(let trade):
-            guard !trade.id.isEmpty,
-                  !snapshot.records.contains(where: { $0.id.caseInsensitiveCompare(trade.id) == .orderedSame }),
-                  !snapshot.scheduledRecords.contains(where: { $0.id.caseInsensitiveCompare(trade.id) == .orderedSame }) else {
-                throw InvalidChange("交易编号已存在或无效，请先同步并核对流水。")
-            }
+        func checkTradeFields(_ trade: NewTrade) throws {
             guard snapshot.accounts.contains(where: { $0.id == trade.accountID }),
                   snapshot.assets.contains(where: { $0.id == trade.assetID }) else {
                 throw InvalidChange("请选择有效的账户和资产。若刚刚修改过账本，请重新同步。")
@@ -161,6 +134,50 @@ extension LedgerChange {
                     throw InvalidChange("单价和数量须为正，整数最多 14 位。" + precision.guidance)
                 }
             }
+        }
+
+        switch self {
+        case .createAsset(let asset):
+            try asset.validateCreation(existing: snapshot.assets)
+        case .createAccount(let account):
+            guard !account.id.isEmpty, account.transactionCount == 0,
+                  !snapshot.accounts.contains(where: { $0.id.caseInsensitiveCompare(account.id) == .orderedSame }) else {
+                throw InvalidChange("账户编号已存在或无效，请同步后核对。")
+            }
+            try checkDetails(account)
+        case .updateAccount(let before, let after):
+            guard before.id == after.id, snapshot.accounts.contains(before) else {
+                throw InvalidChange("账户已经发生变化，请重新同步后编辑。")
+            }
+            try checkDetails(after)
+        case .deleteAccount(let account):
+            guard let current = snapshot.accounts.first(where: { $0.id == account.id }) else {
+                throw InvalidChange("未找到账户，请重新同步。")
+            }
+            guard current.transactionCount == 0 else {
+                throw InvalidChange("此账户已有交易记录，即使已清仓也不能删除。")
+            }
+            guard current == account else { throw InvalidChange("账户已发生变化，请重新同步后确认。") }
+        case .updateTrade(let before, let trade):
+            guard precision == .local else { throw InvalidChange("仅本地和示例账本支持编辑交易。") }
+            guard !before.id.isEmpty, before.id == trade.id, snapshot.records.contains(before) else {
+                throw InvalidChange("这笔交易已被修改或删除，请刷新后重新编辑。")
+            }
+            try checkTradeFields(trade)
+            guard before.accountID != trade.accountID || before.assetID != trade.assetID ||
+                    before.tradeType != trade.tradeType || before.date != trade.tradeTime ||
+                    before.quantity != trade.quantity || before.price != trade.price else {
+                throw InvalidChange("交易内容没有变化。")
+            }
+            // Historical corrections may temporarily leave another row oversold.
+            // Preview the affected positions and continue to warn after saving.
+        case .record(let trade):
+            guard !trade.id.isEmpty,
+                  !snapshot.records.contains(where: { $0.id.caseInsensitiveCompare(trade.id) == .orderedSame }),
+                  !snapshot.scheduledRecords.contains(where: { $0.id.caseInsensitiveCompare(trade.id) == .orderedSame }) else {
+                throw InvalidChange("交易编号已存在或无效，请先同步并核对流水。")
+            }
+            try checkTradeFields(trade)
             if trade.tradeType == "SELL" {
                 let sale = snapshot.saleAvailability(accountID: trade.accountID, assetID: trade.assetID,
                                                      at: trade.tradeTime)
@@ -173,6 +190,19 @@ extension LedgerChange {
 }
 
 extension LedgerData {
+    /// Replay a copy in the same order as a committed edit. Changing account or
+    /// asset can leave a shortfall in the old position as well as the new one.
+    func previewTradeEdit(before: LedgerEntry, after: NewTrade, at now: Date) throws -> [LedgerWarning] {
+        var copy = self
+        try copy.apply(.updateTrade(before: before, after: after), at: now)
+        return (copy.snapshot(at: now).warningDetails ?? []).filter { issue in
+            issue.kind == .oversold && (
+                (issue.accountID == before.accountID && issue.assetID == before.assetID) ||
+                (issue.accountID == after.accountID && issue.assetID == after.assetID)
+            )
+        }
+    }
+
     /// Demo edits use the same validation and replay as the connected ledger.
     mutating func apply(_ change: LedgerChange, at now: Date) throws {
         try change.validate(in: snapshot(at: now), now: now)
@@ -187,6 +217,12 @@ extension LedgerData {
             accounts[i] = .init(id: before.id, name: after.name, currency: after.currency)
         case .deleteAccount(let account):
             accounts.removeAll { $0.id == account.id }
+        case .updateTrade(let before, let trade):
+            guard let i = trades.firstIndex(where: { $0.id == before.id }) else { throw LedgerIssue.changed }
+            trades[i] = Trade(id: before.id, accountId: trade.accountID, assetId: trade.assetID,
+                              tradeType: trade.tradeType, tradeTime: trade.tradeTime,
+                              price: trade.price, quantity: trade.quantity, createdAt: trades[i].createdAt)
+            if before.date != trade.tradeTime { trades.sort(by: Trade.precedes) }
         case .record(let trade):
             let row = Trade(id: trade.id, accountId: trade.accountID, assetId: trade.assetID,
                             tradeType: trade.tradeType, tradeTime: trade.tradeTime,

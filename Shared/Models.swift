@@ -47,7 +47,7 @@ struct Holding: Identifiable, Codable {
     }
 }
 
-struct LedgerEntry: Identifiable, Codable, Equatable {
+struct LedgerEntry: Identifiable, Codable, Hashable {
     let id: String
     let accountID: String
     let assetID: String

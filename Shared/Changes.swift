@@ -50,4 +50,5 @@ enum LedgerChange: Codable, Hashable {
     case updateAccount(before: LedgerAccount, after: LedgerAccount)
     case deleteAccount(LedgerAccount)
     case record(NewTrade)
+    case updateTrade(before: LedgerEntry, after: NewTrade)
 }

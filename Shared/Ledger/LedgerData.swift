@@ -15,6 +15,17 @@ struct LedgerData {
         let tradeType: String
         let tradeTime: Date
         let price, quantity: Decimal
+        // Local edits keep this tie-breaker when moving a row to another instant.
+        var createdAt: Date? = nil
+
+        static func precedes(_ lhs: Trade, _ rhs: Trade) -> Bool {
+            if lhs.tradeTime != rhs.tradeTime { return lhs.tradeTime < rhs.tradeTime }
+            guard let left = lhs.createdAt, let right = rhs.createdAt else {
+                // Demo rows have no creation timestamps. Stable sort keeps their order.
+                return lhs.createdAt != nil && rhs.createdAt == nil
+            }
+            return left == right ? lhs.id < rhs.id : left < right
+        }
     }
     struct Manual: Decodable, Identifiable {
         let id: String

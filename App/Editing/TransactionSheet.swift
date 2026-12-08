@@ -4,7 +4,23 @@ struct TransactionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: BoardStore
     let initial: PortfolioSnapshot
-    init(snapshot: PortfolioSnapshot) { initial = snapshot }
+    private let original: LedgerEntry?
+
+    init(snapshot: PortfolioSnapshot, editing entry: LedgerEntry? = nil) {
+        initial = snapshot
+        original = entry
+        guard let entry else { return }
+        _tradeID = State(initialValue: entry.id)
+        _accountID = State(initialValue: entry.accountID)
+        _assetID = State(initialValue: entry.assetID)
+        _kind = State(initialValue: TradeKind(rawValue: entry.tradeType) ?? .buy)
+        _day = State(initialValue: entry.date)
+        _time = State(initialValue: TradeInput.timeText(entry.date, zone: TimeZone(identifier: "Asia/Shanghai") ?? .gmt))
+        _price = State(initialValue: entry.price == 0 ? "" : NSDecimalNumber(decimal: entry.price).stringValue)
+        _quantity = State(initialValue: NSDecimalNumber(decimal: entry.quantity).stringValue)
+        _amount = State(initialValue: entry.price == 0 ? "" : NSDecimalNumber(decimal: entry.price * entry.quantity).stringValue)
+    }
+
     private var snapshot: PortfolioSnapshot { store.snapshot ?? initial }
     private struct AssetRequest: Identifiable {
         let id = UUID()
@@ -16,7 +32,6 @@ struct TransactionSheet: View {
     @State private var accountID = ""
     @State private var assetID = ""
     @State private var kind: TradeKind = .buy
-    @State private var bonusQuantity = ""
     @State private var day = Date()
     @State private var time = ""
     @State private var zoneID = "Asia/Shanghai"
@@ -26,7 +41,11 @@ struct TransactionSheet: View {
     @State private var amount = ""
     @State private var saving = false
     @State private var errorText: String?
-    @State private var confirmation: NewTrade?
+    private struct Review {
+        let change: LedgerChange
+        let detail: String
+    }
+    @State private var confirmation: Review?
 
     private let zones = ["Asia/Shanghai", "Asia/Hong_Kong", "America/New_York", "America/Chicago",
                          "America/Los_Angeles", "Europe/London", "Europe/Paris", "UTC"]
@@ -38,7 +57,7 @@ struct TransactionSheet: View {
     }
     private var ready: Bool { !snapshot.accounts.isEmpty }
     private var valuesFilled: Bool {
-        if kind == .shareDividend { return !bonusQuantity.isEmpty }
+        if kind == .shareDividend { return !quantity.isEmpty }
         return (basis == .quantityAmount || !price.isEmpty) && (basis == .priceAmount || !quantity.isEmpty)
             && (basis == .priceQuantity || !amount.isEmpty)
     }
@@ -46,12 +65,12 @@ struct TransactionSheet: View {
     private var precision: TradePrecision { store.demo || store.isLocal ? .local : .shared }
 
     private func values() throws -> TradeInput {
-        if kind == .shareDividend { return try TradeInput(dividendShares: bonusQuantity) }
+        if kind == .shareDividend { return try TradeInput(dividendShares: quantity) }
         return try TradeInput(basis: basis, price: price, quantity: quantity, amount: amount, precision: precision)
     }
 
     private func closingNote(_ units: Decimal, at stamp: Date) -> String? {
-        guard kind == .sell else { return nil }
+        guard original == nil, kind == .sell else { return nil }
         let sale = snapshot.saleAvailability(accountID: accountID, assetID: assetID, at: stamp)
         guard sale.closesWithRemainder(units) else { return nil }
         return "卖出后尾差 \(formatted(sale.balance - units)) 份，持仓按 0 计算，成交数量和金额保留。"
@@ -60,7 +79,7 @@ struct TransactionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("记一笔交易").font(.title2.bold())
+                Text(original == nil ? "记一笔交易" : "编辑交易").font(.title2.bold())
                 Spacer()
                 LedgerDestination(demo: store.demo, local: store.isLocal)
             }
@@ -86,7 +105,7 @@ struct TransactionSheet: View {
                 Spacer()
                 Button(ready ? "取消" : "关闭") { dismiss() }.keyboardShortcut(.cancelAction)
                 if ready {
-                    Button(store.demo ? "保存交易" : "核对交易…") { review() }
+                    Button(original != nil ? "核对修改…" : (store.demo ? "保存交易" : "核对交易…")) { review() }
                         .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                         .disabled(!store.canEdit || !valuesFilled || account == nil || asset == nil)
                 }
@@ -95,6 +114,7 @@ struct TransactionSheet: View {
         .padding(24).frame(width: 568)
         .disabled(saving).interactiveDismissDisabled(saving)
         .onAppear {
+            guard original == nil else { return }
             if time.isEmpty { setNow() }
             if snapshot.accounts.count == 1 { accountID = snapshot.accounts[0].id }
             if snapshot.assets.count == 1 { assetID = snapshot.assets[0].id }
@@ -105,17 +125,13 @@ struct TransactionSheet: View {
                 errorText = nil
             }.environmentObject(store)
         }
-        .alert("写入" + store.sourceName + "？", isPresented: Binding(get: { confirmation != nil },
-                                                set: { if !$0 { confirmation = nil } }),
-               presenting: confirmation) { trade in
+        .alert(original == nil ? "写入" + store.sourceName + "？" : "确认修改这笔交易？",
+               isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+               presenting: confirmation) { review in
             Button("取消", role: .cancel) {}
-            Button("确认记账") { save(trade) }
-        } message: { trade in
-            Text((account?.name ?? "") + " · " + kind.title + " " + (asset?.symbol ?? "")
-                 + "\n" + equation(trade.price, trade.quantity)
-                 + (closingNote(trade.quantity, at: trade.tradeTime).map { "\n" + $0 } ?? "")
-                 + "\n" + timestamp(trade.tradeTime) + " " + zoneID
-                 + (store.isLocal ? "\n只在此 Mac 记账，不向券商下单。" : "\n仅记录交易，其他客户端同步后可见。"))
+            Button(original == nil ? "确认记账" : "确认修改") { save(review.change) }
+        } message: { review in
+            Text(review.detail)
         }
     }
 
@@ -128,11 +144,19 @@ struct TransactionSheet: View {
                 }.pickerStyle(.segmented).labelsHidden()
                     .onChange(of: kind) { old, new in
                         errorText = nil
-                        if old.dividendShares || new.dividendShares || old == .dividend || new == .dividend {
+                        if original != nil {
+                            // Keep the original numeric fields available for a type correction.
+                            if new == .shareDividend {
+                                if basis == .priceAmount,
+                                   let input = try? TradeInput(basis: basis, price: price, quantity: quantity, amount: amount) {
+                                    quantity = NSDecimalNumber(decimal: input.quantity).stringValue
+                                }
+                                basis = .priceQuantity
+                            }
+                        } else if old.dividendShares || new.dividendShares || old == .dividend || new == .dividend {
                             price = ""
                             amount = ""
                             quantity = ""
-                            bonusQuantity = ""
                             basis = .priceQuantity
                         }
                     }
@@ -166,7 +190,7 @@ struct TransactionSheet: View {
                 }.labelsHidden()
                     .onChange(of: zoneID) { old, _ in
                         guard let priorZone = TimeZone(identifier: old),
-                              let instant = try? TradeInput.instant(day: day, time: time, zone: priorZone) else { return }
+                              let instant = try? TradeInput.instant(day: day, time: time, zone: priorZone, preserving: original?.date) else { return }
                         day = instant
                         time = TradeInput.timeText(instant, zone: zone)
                     }
@@ -189,24 +213,40 @@ struct TransactionSheet: View {
     private var fields: some View {
         VStack(alignment: .leading, spacing: 10) {
             if kind == .shareDividend {
-                numberField("实际新增份额", $bonusQuantity)
+                numberField("实际新增份额", $quantity)
                 Text("适用于送股、派股。按实际到账份额增加持仓，总成本不变，平均成本随之摊薄。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Picker("填写方式", selection: $basis) {
                     ForEach(TradeInput.Basis.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
+                    .onChange(of: basis) { old, _ in
+                        // Derive the newly visible field from the latest edit, not
+                        // the original amount that was prefilled when opening.
+                        guard original != nil, kind != .shareDividend,
+                              let input = try? TradeInput(basis: old, price: price, quantity: quantity, amount: amount)
+                        else { return }
+                        switch old {
+                        case .priceQuantity: amount = NSDecimalNumber(decimal: input.amount).stringValue
+                        case .quantityAmount: price = NSDecimalNumber(decimal: input.price).stringValue
+                        case .priceAmount: quantity = NSDecimalNumber(decimal: input.quantity).stringValue
+                        }
+                    }
                 HStack(spacing: 14) {
                     if basis != .quantityAmount { numberField(kind == .dividend ? "每份分红" : "单价", $price) }
                     if basis != .priceAmount { numberField(kind == .dividend ? "参与分红的份额" : "数量", $quantity) }
                     if basis != .priceQuantity { numberField("总额", $amount) }
                 }
             }
+            if original?.tradeType == TradeKind.dividend.rawValue && kind.dividendShares {
+                Text("原数量可能是参与分红的持仓。请核实这里填的是实际新增份额。")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             if kind == .reinvest {
                 Text("按再投成交价和新增份额增加持仓成本，不计为外部入金。请勿重复登记买入。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if kind == .sell, account != nil, asset != nil,
+            if original == nil, kind == .sell, account != nil, asset != nil,
                let stamp = try? TradeInput.instant(day: day, time: time, zone: zone) {
                 let limit = snapshot.availableToSell(accountID: accountID, assetID: assetID, at: stamp)
                 HStack {
@@ -243,7 +283,7 @@ struct TransactionSheet: View {
                     Text("已将\(basis == .priceAmount ? "数量" : "单价")四舍五入至 \(basis == .priceAmount ? precision.quantityDigits : 4) 位小数，请核对实际入账总额。")
                         .foregroundStyle(.orange).font(.callout)
                 }
-                if kind == .sell, let stamp = try? TradeInput.instant(day: day, time: time, zone: zone),
+                if original == nil, kind == .sell, let stamp = try? TradeInput.instant(day: day, time: time, zone: zone),
                    let note = closingNote(input.quantity, at: stamp) {
                     Text(note).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
@@ -285,24 +325,64 @@ struct TransactionSheet: View {
     }
 
     private func review() {
+        guard !saving else { return }
         errorText = nil
         do {
             let value = try values()
-            let date = try TradeInput.instant(day: day, time: time, zone: zone)
+            let date = try TradeInput.instant(day: day, time: time, zone: zone, preserving: original?.date)
             let trade = NewTrade(id: tradeID, accountID: accountID, assetID: assetID, tradeType: kind.rawValue,
                                  tradeTime: date, quantity: value.quantity, price: value.price)
-            try LedgerChange.record(trade).validate(in: snapshot, precision: precision)
-            if store.demo { save(trade) } else { confirmation = trade }
+            if let original {
+                let change = LedgerChange.updateTrade(before: original, after: trade)
+                try change.validate(in: snapshot, precision: precision)
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do {
+                        let issues = try await store.previewTradeEdit(before: original, after: trade)
+                        confirmation = Review(change: change, detail: editSummary(original, trade, issues))
+                    } catch { errorText = error.localizedDescription }
+                }
+                return
+            }
+            let change = LedgerChange.record(trade)
+            try change.validate(in: snapshot, precision: precision)
+            if store.demo { save(change); return }
+            let detail = (account?.name ?? "") + " · " + kind.title + " " + (asset?.symbol ?? "")
+                + "\n" + equation(trade.price, trade.quantity)
+                + (closingNote(trade.quantity, at: trade.tradeTime).map { "\n" + $0 } ?? "")
+                + "\n" + timestamp(trade.tradeTime) + " " + zoneID
+                + (store.isLocal ? "\n只在此 Mac 记账，不向券商下单。" : "\n仅记录交易，其他客户端同步后可见。")
+            confirmation = Review(change: change, detail: detail)
         } catch { errorText = error.localizedDescription }
     }
 
-    private func save(_ trade: NewTrade) {
+    private func editSummary(_ before: LedgerEntry, _ after: NewTrade, _ issues: [LedgerWarning]) -> String {
+        let previousKind = TradeKind(rawValue: before.tradeType)
+        let previousNumbers = previousKind == .shareDividend
+            ? "新增 \(formatted(before.quantity)) 份"
+            : "\(formatted(before.price)) × \(formatted(before.quantity)) = \(formatted(before.price * before.quantity)) \(before.currency)"
+        let oldAccount = snapshot.accounts.first { $0.id == before.accountID }.map(accountLabel) ?? before.account
+        var sections = [
+            "修改前 · \(oldAccount) · \(before.symbol) · \(previousKind?.title ?? before.tradeType)\n\(previousNumbers)\n\(timestamp(before.date)) \(zoneID)",
+            "修改后 · \(account.map(accountLabel) ?? "") · \(asset?.symbol ?? "") · \(kind.title)\n\(equation(after.price, after.quantity))\n\(timestamp(after.tradeTime)) \(zoneID)"
+        ]
+        if let issue = issues.first {
+            let symbol = snapshot.assets.first { $0.id == issue.assetID }?.symbol ?? ""
+            let owner = snapshot.accounts.first { $0.id == issue.accountID }?.name ?? ""
+            sections.append("修改后相关持仓有 \(issues.count) 笔超卖。\(owner) · \(symbol)\n\(issue.detail)（本地时间）\n可先保存，再到资产总览核对。")
+        }
+        sections.append(store.demo ? "修改仅对本次示例有效。" : "只更新本机原记录，保存后重算持仓与收益。")
+        return sections.joined(separator: "\n\n")
+    }
+
+    private func save(_ change: LedgerChange) {
         guard !saving else { return }
         saving = true
         Task {
             defer { saving = false }
             do {
-                try await store.save(.record(trade))
+                try await store.save(change)
                 dismiss()
             } catch { errorText = error.localizedDescription }
         }

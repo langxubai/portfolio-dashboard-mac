@@ -180,6 +180,7 @@ struct RecordsView: View {
     @State private var kind: TradeKind?
     @State private var newestFirst = true
     @State private var selection = Set<String>()
+    @State private var editing: LedgerEntry?
     @State private var preview: LedgerDeletion?
     @State private var deletionError: String?
 
@@ -255,16 +256,20 @@ struct RecordsView: View {
                 }.width(min: 85, ideal: 110)
                 TableColumn("操作") { item in
                     if localActions {
-                        Button("删除…", role: .destructive) { review([item.id]) }
-                            .buttonStyle(.link).disabled(!store.canEdit)
-                            .accessibilityLabel("删除交易 \(item.symbol) \(BoardStyle.time(item.date))")
+                        HStack(spacing: 12) {
+                            Button("编辑…") { editing = item }
+                                .accessibilityLabel("编辑交易 \(item.symbol) \(BoardStyle.time(item.date))")
+                            Button("删除…", role: .destructive) { review([item.id]) }
+                                .accessibilityLabel("删除交易 \(item.symbol) \(BoardStyle.time(item.date))")
+                        }
+                        .buttonStyle(.link).disabled(!store.canEdit)
                     } else {
                         Text("只读").foregroundStyle(.secondary)
                     }
-                }.width(min: 56, ideal: 64)
+                }.width(min: 104, ideal: 112)
             }
             .onChange(of: visibleIDs) { selection.formIntersection(visibleIDs) }
-            .onChange(of: store.sourceRevision) { selection.removeAll(); preview = nil; deletionError = nil }
+            .onChange(of: store.sourceRevision) { selection.removeAll(); editing = nil; preview = nil; deletionError = nil }
             .overlay {
                 if records.isEmpty {
                     ContentUnavailableView("没有符合条件的交易", systemImage: "tray")
@@ -290,9 +295,12 @@ struct RecordsView: View {
                     }.disabled(!store.canEdit || selected.isEmpty)
                 } else {
                     Spacer()
-                    Text("删除交易仅在本地账本和示例账本中可用。").foregroundStyle(.secondary)
+                    Text("编辑和删除交易仅在本地账本和示例账本中可用。").foregroundStyle(.secondary)
                 }
             }.padding(.horizontal, 18).padding(.vertical, 11)
+        }
+        .sheet(item: $editing) { entry in
+            TransactionSheet(snapshot: snapshot, editing: entry).environmentObject(store)
         }
         .sheet(item: $preview) { plan in
             LedgerDeletionSheet(plan: plan) { selection.removeAll() }

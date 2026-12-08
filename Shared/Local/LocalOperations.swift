@@ -46,17 +46,12 @@ extension LocalDatabase {
         }
         // Supabase uses trade_time, created_at, id. Sort by actual instants,
         // since two imported strings may use different UTC offsets.
-        let trades = try rows("transactions").map { row -> (LedgerData.Trade, Date) in
-            let trade = try LedgerData.Trade(id: row.field("id"), accountId: row["account_id"],
-                                             assetId: row["asset_id"], tradeType: row.field("trade_type"),
-                                             tradeTime: row.time("trade_time"), price: row.decimal("price"),
-                                             quantity: row.decimal("quantity"))
-            return (trade, try row.time("created_at"))
-        }.sorted { lhs, rhs in
-            if lhs.0.tradeTime != rhs.0.tradeTime { return lhs.0.tradeTime < rhs.0.tradeTime }
-            if lhs.1 != rhs.1 { return lhs.1 < rhs.1 }
-            return lhs.0.id < rhs.0.id
-        }.map(\.0)
+        let trades = try rows("transactions").map { row in
+            try LedgerData.Trade(id: row.field("id"), accountId: row["account_id"],
+                                 assetId: row["asset_id"], tradeType: row.field("trade_type"),
+                                 tradeTime: row.time("trade_time"), price: row.decimal("price"),
+                                 quantity: row.decimal("quantity"), createdAt: row.time("created_at"))
+        }.sorted(by: LedgerData.Trade.precedes)
         // Account/transaction validation uses the position replay only. Avoid
         // holding the writer lock while decoding years of imported quotes.
         if !includePrices {
@@ -86,6 +81,11 @@ extension LocalDatabase {
         return LedgerData(accounts: accounts, assets: assets, trades: trades, manual: manual, quotes: quotes, rates: rates)
     }
 
+    func previewTradeEdit(before: LedgerEntry, after: NewTrade) throws -> [LedgerWarning] {
+        let ledger = try transaction { try loadLedger(includePrices: false) }
+        return try ledger.previewTradeEdit(before: before, after: after, at: .now)
+    }
+
     func save(_ change: LedgerChange) throws {
         try transaction {
             let now = Date()
@@ -106,6 +106,19 @@ extension LocalDatabase {
                 try execute("UPDATE accounts SET name = ?, currency = ? WHERE id = ?", [item.name, item.currency, item.id])
             case .deleteAccount(let item):
                 try execute("DELETE FROM accounts WHERE id = ?", [item.id])
+            case .updateTrade(let before, let item):
+                // Only update the confirmed row. Preserve creation order and the
+                // original exact spelling of unchanged decimals and timestamps.
+                try execute("""
+                    UPDATE transactions SET account_id=?, asset_id=?, trade_type=?,
+                        price=COALESCE(?,price), quantity=COALESCE(?,quantity), trade_time=COALESCE(?,trade_time)
+                    WHERE id=? AND account_id=? AND asset_id=?
+                    """, [item.accountID, item.assetID, item.tradeType,
+                          item.price == before.price ? nil : NSDecimalNumber(decimal: item.price).stringValue,
+                          item.quantity == before.quantity ? nil : NSDecimalNumber(decimal: item.quantity).stringValue,
+                          item.tradeTime == before.date ? nil : Self.stamp(item.tradeTime),
+                          before.id, before.accountID, before.assetID])
+                guard try query("SELECT changes() AS n").first?["n"] == "1" else { throw LedgerIssue.changed }
             case .record(let item):
                 guard UUID(uuidString: item.id) != nil else { throw LedgerWriteIssue.invalidID }
                 try execute("""

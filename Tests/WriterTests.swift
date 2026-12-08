@@ -22,6 +22,16 @@ final class WriterTests: XCTestCase {
         return try LedgerWriter(config: config, session: URLSession(configuration: settings))
     }
 
+    func testLocalCorrectionCannotBuildARemoteRequest() throws {
+        let old = LedgerEntry(id: tradeID, accountID: accountID, assetID: assetID, date: buy.tradeTime,
+                              account: "本地", symbol: "ONE", name: "一", tradeType: "SELL",
+                              currency: "CNY", quantity: 3, price: 1)
+        let api = try writer()
+        XCTAssertThrowsError(try api.makeRequest(.updateTrade(before: old, after: buy))) { error in
+            XCTAssertEqual(error as? LedgerWriteIssue, .rejected)
+        }
+    }
+
     func testStrictRootAndPayload() throws {
         for root in ["http://foo.supabase.co", "https://x.supabase.co.example.com",
                      "https://example.com", "https://x.supabase.co:442", "https://x.supabase.co/other"] {

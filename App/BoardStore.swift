@@ -158,6 +158,17 @@ final class BoardStore: ObservableObject {
         }
     }
 
+    func previewTradeEdit(before: LedgerEntry, after: NewTrade) async throws -> [LedgerWarning] {
+        guard canEdit else { throw BoardError("请先等待同步完成或刷新账本。") }
+        if isLocal {
+            return try await Task.detached {
+                try LocalDatabase().previewTradeEdit(before: before, after: after)
+            }.value
+        }
+        guard demo, let demoData else { throw BoardError("仅本地和示例账本支持编辑交易。") }
+        return try demoData.previewTradeEdit(before: before, after: after, at: .now)
+    }
+
     func save(_ change: LedgerChange) async throws {
         guard canEdit, let current = snapshot else { throw BoardError("请先等待同步完成或刷新账本。") }
         try change.validate(in: current, precision: demo || isLocal ? .local : .shared)
@@ -209,9 +220,17 @@ final class BoardStore: ObservableObject {
         case .updateAccount: message = "已更新账户"
         case .deleteAccount: message = "已删除空账户"
         case .record: message = "已记入交易，持仓与收益已重算"
+        case .updateTrade: message = "已修改交易，持仓与收益已重算"
         }
         notice = demo ? message + " · 示例改动仅保留到本次试用结束" : message
-        if isLocal, case .record = change { scheduleHistory() }
+        if isLocal {
+            switch change {
+            case .record, .updateTrade:
+                historyRevision = UUID()
+                scheduleHistory()
+            default: break
+            }
+        }
     }
 
     func delete(_ plan: LedgerDeletion) async throws {

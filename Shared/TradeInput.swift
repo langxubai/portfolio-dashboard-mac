@@ -90,7 +90,7 @@ struct TradeInput {
         return String(format: "%02d:%02d:%02d", time.hour ?? 0, time.minute ?? 0, time.second ?? 0)
     }
 
-    static func instant(day: Date, time: String, zone: TimeZone) throws -> Date {
+    static func instant(day: Date, time: String, zone: TimeZone, preserving original: Date? = nil) throws -> Date {
         let text = time.trimmingCharacters(in: .whitespacesAndNewlines)
         let fields = text.split(separator: ":", omittingEmptySubsequences: false)
         let digits = fields.joined()
@@ -102,6 +102,12 @@ struct TradeInput {
 
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
+        // Imported instants can have subsecond precision or fall in a repeated
+        // hour. An unchanged wall clock must keep the exact original instant.
+        if let original, calendar.isDate(day, inSameDayAs: original),
+           timeText(original, zone: zone) == String(format: "%02d:%02d:%02d", h, m, s) {
+            return original
+        }
         // Calendar may otherwise normalize missing DST times or roll them into the next day.
         func match(_ policy: Calendar.RepeatedTimePolicy) -> Date? {
             calendar.date(bySettingHour: h, minute: m, second: s, of: day,
