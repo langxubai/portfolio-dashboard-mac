@@ -214,6 +214,39 @@ final class BoardStore: ObservableObject {
         if isLocal, case .record = change { scheduleHistory() }
     }
 
+    func delete(_ plan: LedgerDeletion) async throws {
+        guard canEdit, let current = snapshot, isLocal || demo else {
+            throw BoardError("请先打开本地账本或示例账本，等待同步完成。")
+        }
+        try plan.validate(in: current)
+        busy = true
+        saving = true
+        error = nil
+        notice = nil
+        defer { busy = false; saving = false }
+        if isLocal {
+            try await Task.detached { try LocalDatabase().delete(plan) }.value
+            historyRevision = UUID()
+            do {
+                snapshot = try await Self.localSnapshot()
+            } catch {
+                needsReload = true
+                self.error = "已删除，暂时无法读回本地账本。请按 ⌘R 刷新，勿重复操作。"
+                return
+            }
+        } else {
+            guard var ledger = demoData else { throw BoardError("请重新打开示例账本。") }
+            let now = Date()
+            try ledger.delete(plan, at: now)
+            demoData = ledger
+            snapshot = ledger.snapshot(at: now)
+        }
+        let count = plan.records.count
+        let action = plan.account.map { count == 0 ? "已删除空账户「\($0.name)」" : "已删除账户「\($0.name)」及 \(count) 笔交易" }
+            ?? "已删除 \(count) 笔交易"
+        notice = action + (demo ? " · 示例改动仅本次有效" : " · 已重算持仓与收益")
+    }
+
     func saveManualPrice(_ operation: ManualPriceChange) async throws {
         guard isLocal, canEdit, snapshot?.assets.contains(operation.asset) == true else {
             throw BoardError("请打开本地账本，刷新后核对此资产。")

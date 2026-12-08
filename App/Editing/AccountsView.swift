@@ -11,6 +11,7 @@ struct AccountsView: View {
     }
     @State private var editor: Editor?
     @State private var deletion: LedgerAccount?
+    @State private var preview: LedgerDeletion?
     @State private var errorText: String?
     @State private var removing = false
 
@@ -23,6 +24,8 @@ struct AccountsView: View {
     }
 
     var body: some View {
+        let localActions = store.isLocal || store.demo
+        let positions = Dictionary(grouping: snapshot.holdings.filter { $0.quantity != 0 }, by: \.accountID)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Text("共 \(snapshot.accounts.count) 个账户").font(.headline)
@@ -52,12 +55,26 @@ struct AccountsView: View {
                 TableColumn("交易记录") { account in
                     Text("\(account.transactionCount) 笔").monospacedDigit()
                 }.width(min: 80, ideal: 110)
+                TableColumn("当前持仓") { account in
+                    let count = positions[account.id]?.count ?? 0
+                    Text(count > 0 ? "持有 \(count) 项" : "无持仓")
+                        .foregroundStyle(count > 0 ? Color.primary : Color.secondary)
+                }.width(min: 75, ideal: 98)
                 TableColumn("操作") { account in
                     HStack(spacing: 14) {
                         Button("编辑") { editor = Editor(original: account) }
-                        Button("删除", role: .destructive) { deletion = account }
-                            .disabled(account.transactionCount > 0)
-                            .help(account.transactionCount > 0 ? "已有交易记录，不能删除" : "删除这个空账户")
+                        Button("删除…", role: .destructive) {
+                            if localActions {
+                                do { preview = try snapshot.deletion(accountID: account.id) }
+                                catch { errorText = error.localizedDescription }
+                            } else {
+                                deletion = account
+                            }
+                        }
+                        .disabled(positions[account.id] != nil || (!localActions && account.transactionCount > 0))
+                        .help(positions[account.id] != nil ? "尚有持仓，无法删除" :
+                              localActions ? "核对账户和将删除的交易记录" : "共享账本仅可删除空账户")
+                        .accessibilityLabel("删除账户 \(account.name)")
                     }
                     .buttonStyle(.link)
                     .disabled(!store.canEdit || removing)
@@ -74,7 +91,8 @@ struct AccountsView: View {
                 }
             }
             Divider()
-            Label("只能删除没有交易记录的账户。已清仓的账户仍保留历史记录。",
+            Label(localActions ? "仅可删除无持仓的账户。有历史交易时，需核对并确认一并删除全部流水。"
+                  : "共享账本仅可删除没有交易记录的空账户。",
                   systemImage: "lock")
                 .foregroundStyle(.secondary).font(.callout)
                 .padding(.horizontal, 18).padding(.vertical, 11)
@@ -82,13 +100,16 @@ struct AccountsView: View {
         .sheet(item: $editor) { item in
             AccountEditor(snapshot: snapshot, original: item.original, id: item.id)
         }
+        .sheet(item: $preview) { plan in
+            LedgerDeletionSheet(plan: plan) {}
+        }
+        .onChange(of: store.sourceRevision) { preview = nil; deletion = nil; errorText = nil }
         .alert("删除空账户？", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
                presenting: deletion) { item in
             Button("取消", role: .cancel) {}
             Button("确认删除", role: .destructive) { remove(item) }
         } message: { item in
-            Text("将从\(store.sourceName)中删除“\(item.name)”（\(item.currency)）。"
-                 + (store.demo ? "示例更改仅在本次使用期间有效。" : store.isLocal ? "将从此 Mac 删除空账户，无法撤销。" : "删除后无法撤销，其他客户端也会同步此变更。"))
+            Text("将从共享账本中删除“\(item.name)”（\(item.currency)）。删除后无法撤销，其他客户端也会同步此变更。")
         }
         .alert("账户未能删除", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}

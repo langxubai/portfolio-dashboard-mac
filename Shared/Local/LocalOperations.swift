@@ -118,6 +118,23 @@ extension LocalDatabase {
         }
     }
 
+    func delete(_ plan: LedgerDeletion) throws {
+        try transaction {
+            // BEGIN IMMEDIATE is held through revalidation and both deletes.
+            try plan.validate(in: loadLedger(includePrices: false).snapshot(at: .now))
+            for record in plan.records {
+                try execute("DELETE FROM transactions WHERE id=? AND account_id=? AND asset_id=?",
+                            [record.id, record.accountID, record.assetID])
+                guard try query("SELECT changes() AS n").first?["n"] == "1" else { throw LedgerDeletion.changed }
+            }
+            if let account = plan.account {
+                try execute("DELETE FROM accounts WHERE id=? AND NOT EXISTS (SELECT 1 FROM transactions WHERE account_id=?)",
+                            [account.id, account.id])
+                guard try query("SELECT changes() AS n").first?["n"] == "1" else { throw LedgerDeletion.changed }
+            }
+        }
+    }
+
     private func marketAssets() throws -> [String: MarketAsset] {
         var result: [String: MarketAsset] = [:]
         for row in try rows("assets") {

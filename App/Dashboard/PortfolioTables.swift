@@ -159,11 +159,33 @@ private enum TradeKind: String, CaseIterable {
 }
 
 struct RecordsView: View {
+    @EnvironmentObject private var store: BoardStore
     let snapshot: PortfolioSnapshot
     @State private var account: String?
     @State private var query = ""
     @State private var kind: TradeKind = .all
     @State private var newestFirst = true
+    @State private var selection = Set<String>()
+    @State private var preview: LedgerDeletion?
+    @State private var blocked: Blockage?
+
+    private struct Blockage {
+        let reason: String
+        let cycle: LedgerDeletion?
+    }
+
+    private func review(_ ids: Set<String>) {
+        guard store.canEdit, store.isLocal || store.demo, !ids.isEmpty else { return }
+        do {
+            preview = try snapshot.deletion(recordIDs: ids)
+        } catch {
+            var cycle: LedgerDeletion?
+            if ids.count == 1, let row = snapshot.records.first(where: { ids.contains($0.id) }) {
+                cycle = snapshot.closedTrades(containing: row)
+            }
+            blocked = Blockage(reason: error.localizedDescription, cycle: cycle)
+        }
+    }
 
     private var rows: [LedgerEntry] {
         snapshot.records.filter {
@@ -175,6 +197,9 @@ struct RecordsView: View {
 
     var body: some View {
         let records = rows
+        let localActions = store.isLocal || store.demo
+        let visibleIDs = Set(records.map(\.id))
+        let selected = selection.intersection(visibleIDs)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 AccountPicker(accounts: snapshot.accounts, account: $account)
@@ -192,7 +217,7 @@ struct RecordsView: View {
             }
             .padding(.horizontal, 18).padding(.vertical, 14)
             Divider()
-            Table(records) {
+            Table(records, selection: $selection) {
                 TableColumn("时间 · 本地") { item in
                     Text(BoardStyle.time(item.date)).monospacedDigit()
                 }.width(min: 136, ideal: 165)
@@ -213,16 +238,52 @@ struct RecordsView: View {
                 TableColumn("金额 · 原币") { item in
                     Text(BoardStyle.number(item.price * item.quantity, maxDigits: 4)).monospacedDigit()
                 }.width(min: 85, ideal: 110)
+                TableColumn("操作") { item in
+                    if localActions {
+                        Button("删除…", role: .destructive) { review([item.id]) }
+                            .buttonStyle(.link).disabled(!store.canEdit)
+                            .accessibilityLabel("删除交易 \(item.symbol) \(BoardStyle.time(item.date))")
+                    } else {
+                        Text("只读").foregroundStyle(.secondary)
+                    }
+                }.width(min: 56, ideal: 64)
             }
+            .onChange(of: visibleIDs) { selection.formIntersection(visibleIDs) }
+            .onChange(of: store.sourceRevision) { selection.removeAll(); preview = nil; blocked = nil }
             .overlay {
                 if records.isEmpty {
                     ContentUnavailableView("没有符合条件的交易", systemImage: "tray")
                 }
             }
             Divider()
-            Text("共 \(records.count) 笔交易").foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 18).padding(.vertical, 12)
+            HStack(spacing: 14) {
+                Text("共 \(records.count) 笔交易").monospacedDigit()
+                if localActions {
+                    Text("仅限已清仓资产。按住 ⌘ 可多选对应的买卖。")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(selected.isEmpty ? "删除所选…" : "删除所选 \(selected.count) 笔…", role: .destructive) {
+                        review(selected)
+                    }.disabled(!store.canEdit || selected.isEmpty)
+                } else {
+                    Spacer()
+                    Text("删除交易仅在本地账本和示例账本中可用。").foregroundStyle(.secondary)
+                }
+            }.padding(.horizontal, 18).padding(.vertical, 11)
+        }
+        .sheet(item: $preview) { plan in
+            LedgerDeletionSheet(plan: plan) { selection.removeAll() }
+        }
+        .alert("无法直接删除所选交易", isPresented: Binding(
+            get: { blocked != nil }, set: { if !$0 { blocked = nil } }
+        ), presenting: blocked) { problem in
+            if let cycle = problem.cycle {
+                Button("查看本轮 \(cycle.records.count) 笔买卖…") { preview = cycle }
+            }
+            Button(problem.cycle == nil ? "好" : "取消", role: .cancel) {}
+        } message: { problem in
+            Text(problem.reason + (problem.cycle == nil ? "" :
+                "\n可查看同账户该资产从建仓到清仓的全部买卖，包含筛选外的记录。核对确认前不会删除。"))
         }
     }
 }
