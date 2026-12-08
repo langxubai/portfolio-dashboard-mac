@@ -28,10 +28,16 @@ struct DataSourceSheet: View {
                 Text("本地账本").tag(0)
                 Text("Supabase").tag(1)
                 Text("示例账本").tag(2)
+                Text("通知").tag(3)
             }.pickerStyle(.segmented).labelsHidden().disabled(locked || plan != nil)
             Group {
                 if tab == 0 { localTab }
                 else if tab == 1 { cloudTab }
+                else if tab == 3 {
+                    NotificationPermissionRow()
+                    Text("价格提醒由「Finance Board 价格提醒」助手发送。授权不会开启后台监控或登录项。要持续检查行情，请在「价格提醒」页面打开后台监控。")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 else {
                     Text("示例数据只供试用。退出或切换后，会丢弃对示例的改动，不会删除本地或共享账本。独立提醒仍按原设置运行。")
                     Button("使用示例账本") {

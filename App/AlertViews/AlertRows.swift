@@ -76,7 +76,7 @@ struct AlertRuleRow: View {
         }
         if !monitor.settings.enabled { return ("已启用 · 后台关闭", .secondary) }
         if !monitor.running { return ("助手未运行", .orange) }
-        if monitor.status.notificationsAllowed == false { return ("通知未授权", .orange) }
+        if monitor.notificationsAllowed == false { return ("通知未授权", .orange) }
         if shared && monitor.status.sharedError != nil {
             return (rule.inLocalLedger ? "本地账本读写异常" : "共享同步异常", .orange)
         }

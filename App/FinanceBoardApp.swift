@@ -155,7 +155,7 @@ struct RootView: View {
                 }.help("账本与数据").disabled(store.busy || remote.writing)
             }
         }
-        .sheet(isPresented: $settings) { DataSourceSheet().environmentObject(store) }
+        .sheet(isPresented: $settings) { DataSourceSheet().environmentObject(store).environmentObject(monitor) }
         .sheet(isPresented: $recording) {
             if let snapshot = store.snapshot {
                 TransactionSheet(snapshot: snapshot).environmentObject(store)

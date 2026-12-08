@@ -15,8 +15,9 @@ struct MonitorApp {
 
 @MainActor
 final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let center = UNUserNotificationCenter.current()
+    private var authorizationTask: Task<NotificationPermission, Never>?
     private var timer: Timer?
     private var polling = false
     private var queuedRefresh = false
@@ -25,6 +26,20 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
     private var failure: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // An explicit request can run with monitoring off. Do not create a menu,
+        // start a timer, open the dashboard or touch rules in this mode.
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if let action = arguments.first, PermissionRequest.Action(rawValue: action) != nil {
+            guard let request = PermissionRequest(arguments: arguments) else {
+                NSApp.terminate(nil)
+                return
+            }
+            Task {
+                await answer(request)
+                NSApp.terminate(nil)
+            }
+            return
+        }
         guard MonitorStore.settings().enabled else {
             NSApp.terminate(nil)
             return
@@ -37,6 +52,9 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
             failure = "无法读取提醒记录，监控已暂停"
         }
         let signals = DistributedNotificationCenter.default()
+        for name in [PermissionRequest.inspectSignal, PermissionRequest.authorizeSignal] {
+            signals.addObserver(self, selector: #selector(permissionRequest(_:)), name: name, object: nil)
+        }
         signals.addObserver(self, selector: #selector(configure), name: MonitorStore.settingsChanged, object: nil)
         signals.addObserver(self, selector: #selector(requestCheck), name: MonitorStore.checkRequested, object: nil)
         let workspace = NSWorkspace.shared.notificationCenter
@@ -44,6 +62,43 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
         workspace.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
         updateMenu()
         configure()
+    }
+
+    @objc private func permissionRequest(_ note: Notification) {
+        guard let request = PermissionRequest(signal: note) else { return }
+        Task { await answer(request) }
+    }
+
+    private func readPermission() async -> NotificationPermission {
+        switch await center.notificationSettings().authorizationStatus {
+        case .authorized, .provisional: return .allowed
+        case .denied: return .denied
+        case .notDetermined: return .notDetermined
+        default: return .unavailable
+        }
+    }
+
+    private func permission(ask: Bool) async -> (state: NotificationPermission, prompted: Bool) {
+        let current = await readPermission()
+        guard ask, current == .notDetermined else { return (current, false) }
+        if let authorizationTask { return (await authorizationTask.value, true) }
+        let task = Task<NotificationPermission, Never> {
+            do {
+                _ = try await center.requestAuthorization(options: [.alert, .sound])
+                return await readPermission()
+            } catch { return .unavailable }
+        }
+        authorizationTask = task
+        let result = await task.value
+        authorizationTask = nil
+        return (result, true)
+    }
+
+    private func answer(_ request: PermissionRequest) async {
+        let result = await permission(ask: request.action == .authorize)
+        DistributedNotificationCenter.default().postNotificationName(
+            PermissionRequest.replySignal, object: request.id.uuidString,
+            userInfo: ["state": result.state.rawValue, "prompted": result.prompted], deliverImmediately: true)
     }
 
     @objc private func willSleep() { sleeping = true }
@@ -115,20 +170,18 @@ final class MonitorDelegate: NSObject, NSApplicationDelegate, UNUserNotification
             current.status.sharedRules = []
         }
         let rules = current.activeRules(in: settings)
+        let permissionState = await permission(ask: !rules.isEmpty).state
+        guard saved == MonitorStore.settings(), !sleeping else { return }
+        current.status.notificationsAllowed = permissionState == .allowed
         if rules.isEmpty {
             current.record([:], settings: settings, now: Date())
             current.status.message = current.status.sharedError ?? "暂无待监控的有效规则"
             save(current)
             return
         }
-        let auth = await center.notificationSettings().authorizationStatus
-        if auth == .notDetermined {
-            _ = try? await center.requestAuthorization(options: [.alert, .sound])
-        }
-        let permission = await center.notificationSettings().authorizationStatus
-        let allowed = permission == .authorized || permission == .provisional
-        guard saved == MonitorStore.settings(), !sleeping else { return }
         let quotes = await MarketQuotes.fetch(rules.map(\.asset))
+        // Settings may have changed during a slow quote request.
+        let allowed = await readPermission() == .allowed
         guard saved == MonitorStore.settings(), !sleeping else { return }
         let now = Date()
         current.status.notificationsAllowed = allowed

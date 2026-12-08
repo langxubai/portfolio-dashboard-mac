@@ -144,7 +144,7 @@ struct AlertsView: View {
             HStack(spacing: 12) {
                 Toggle("在后台监控价格", isOn: Binding(get: { monitor.settings.enabled }, set: { enabled in
                     Task { await monitor.setMonitoring(enabled) }
-                })).toggleStyle(.switch).disabled(monitor.processing)
+                })).toggleStyle(.switch).disabled(monitor.processing || monitor.pendingPermission != nil)
                 Text(monitor.stateText).foregroundStyle(.secondary).font(.callout)
                 Spacer()
                 if monitor.settings.enabled {
@@ -152,7 +152,7 @@ struct AlertsView: View {
                         Button("立即检查") { MonitorStore.checkNow() }
                     } else {
                         Button("启动助手") { Task { await monitor.setMonitoring(true) } }
-                            .disabled(monitor.processing)
+                            .disabled(monitor.processing || monitor.pendingPermission != nil)
                     }
                 }
                 Button {
@@ -161,8 +161,11 @@ struct AlertsView: View {
                     Label("监控设置", systemImage: expanded ? "chevron.up" : "chevron.down")
                 }.buttonStyle(.borderless)
             }
+            NotificationPermissionRow()
             if let last = monitor.status.lastCheck {
-                Text("上次检查 \(BoardStyle.time(last)) · \(monitor.status.message)")
+                let summary = monitor.notificationsAllowed == true && monitor.status.notificationsAllowed == false
+                    ? "通知已允许，等待下次行情检查" : monitor.status.message
+                Text("上次检查 \(BoardStyle.time(last)) · \(summary)")
                     .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
             if connected {
