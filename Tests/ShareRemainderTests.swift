@@ -37,8 +37,8 @@ final class ShareRemainderTests: XCTestCase {
             XCTAssertEqual(closing.returnPct, expectedPercent, accuracy: 0.000001)
             XCTAssertEqual(snapshot.closedTrades(containing: sale)?.records.count, 2)
             XCTAssertTrue(try snapshot.deletion(accountID: "a").usedShareTolerance)
-            XCTAssertThrowsError(try snapshot.deletion(recordIDs: [sale.id]))
-            XCTAssertThrowsError(try snapshot.deletion(recordIDs: ["a-0"]))
+            XCTAssertFalse(try snapshot.deletion(recordIDs: [sale.id]).usedShareTolerance)
+            XCTAssertNoThrow(try snapshot.deletion(recordIDs: ["a-0"]))
             XCTAssertThrowsError(try data.apply(order(2, "SELL", "0.00000001"), at: now))
         }
     }
@@ -104,7 +104,7 @@ final class ShareRemainderTests: XCTestCase {
         }
     }
 
-    func testImportedOversaleAtThresholdCannotPassDeletionChecks() throws {
+    func testImportedOversaleAtThresholdBlocksAccountRemovalButPermitsTradeCorrection() throws {
         var data = ledger()
         try data.apply(order(0, "BUY", "1"), at: now)
         // Imported records bypass the order form and must be verified independently.
@@ -113,7 +113,11 @@ final class ShareRemainderTests: XCTestCase {
         let snapshot = data.snapshot(at: now)
         XCTAssertTrue(snapshot.warnings.contains { $0.contains("超出持仓") })
         XCTAssertThrowsError(try snapshot.deletion(accountID: "a"))
-        XCTAssertThrowsError(try snapshot.deletion(recordIDs: ["a-0", "imported"]))
+        XCTAssertNoThrow(try snapshot.deletion(recordIDs: ["a-0", "imported"]))
+        try data.delete(snapshot.deletion(recordIDs: ["imported"]), at: now)
+        let fixed = data.snapshot(at: now)
+        XCTAssertEqual(fixed.holdings.first?.quantity, 1)
+        XCTAssertFalse(fixed.warningDetails?.contains { $0.kind == .oversold } == true)
     }
 
     func testBackdatingReservesAUsableBalanceBetweenTwoSmallSales() throws {

@@ -155,6 +155,9 @@ struct LedgerWriter {
             ]
             body = try encoder.encode(["name": new.name, "currency": new.currency])
         case .record(let trade):
+            guard let kind = TradeKind(rawValue: trade.tradeType), !kind.dividendShares else {
+                throw InvalidChange("共享账本不支持这种交易类型。")
+            }
             guard UUID(uuidString: trade.accountID) != nil, UUID(uuidString: trade.assetID) != nil else {
                 throw LedgerWriteIssue.invalidID
             }

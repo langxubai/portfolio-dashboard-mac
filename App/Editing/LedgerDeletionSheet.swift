@@ -36,8 +36,8 @@ struct LedgerDeletionSheet: View {
                 Label("已核对该账户的全部资产，当前持仓为零。", systemImage: "checkmark.circle")
                     .foregroundStyle(BoardStyle.emerald)
             } else {
-                Label("已核对所选交易涉及的账户和资产，删除前后持仓均为零。", systemImage: "checkmark.circle")
-                    .foregroundStyle(BoardStyle.emerald)
+                Label("删除后将重算持仓和收益。若剩余记录出现超卖，可在「资产总览」查看明细。", systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if plan.records.isEmpty {
                 Text("此账户没有交易记录。").foregroundStyle(.secondary)
@@ -61,7 +61,7 @@ struct LedgerDeletionSheet: View {
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
             }
             Text((store.demo ? "示例改动仅本次有效。" : "删除后无法撤销。")
-                 + (plan.records.isEmpty ? "" : "应用将重算历史收益曲线。")
+                 + (includesHistory ? "应用将重算历史收益曲线。" : "")
                  + "此操作只更改账本，不会向券商下单。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if includesHistory {
@@ -87,12 +87,9 @@ struct LedgerDeletionSheet: View {
     }
 
     private func row(_ entry: LedgerEntry) -> some View {
-        let direction = switch entry.tradeType {
-        case "BUY": "买入"
-        case "SELL": "卖出"
-        case "DIVIDEND": "分红"
-        default: entry.tradeType
-        }
+        let kind = TradeKind(rawValue: entry.tradeType)
+        let direction = kind?.title ?? entry.tradeType
+        let quantity = NSDecimalNumber(decimal: entry.quantity).stringValue
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(direction).fontWeight(.medium)
@@ -101,7 +98,8 @@ struct LedgerDeletionSheet: View {
                 Spacer()
                 Text(BoardStyle.time(entry.date)).fixedSize()
             }
-            Text("数量 \(NSDecimalNumber(decimal: entry.quantity).stringValue)  ·  单价 \(NSDecimalNumber(decimal: entry.price).stringValue) \(entry.currency)")
+            Text(kind == .shareDividend ? "新增 \(quantity) 份 · 总成本不变" :
+                 "数量 \(quantity)  ·  单价 \(NSDecimalNumber(decimal: entry.price).stringValue) \(entry.currency)")
                 .font(.callout).foregroundStyle(.secondary)
         }
         .monospacedDigit().padding(.horizontal, 12).padding(.vertical, 10)

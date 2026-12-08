@@ -48,6 +48,16 @@ extension LocalDatabase {
                     try Task.checkCancellation()
                     do {
                         let values = try zip(batch.columns, row).map { try table.normalize($0, $1) }
+                        if table.name == "transactions", let index = batch.columns.firstIndex(of: "trade_type"),
+                           let type = values[index], let kind = TradeKind(rawValue: type), kind.dividendShares {
+                            let fields = Dictionary(uniqueKeysWithValues: zip(batch.columns, values)).compactMapValues { $0 }
+                            let locale = Locale(identifier: "en_US_POSIX")
+                            guard let price = Decimal(string: fields["price"] ?? "", locale: locale),
+                                  let quantity = Decimal(string: fields["quantity"] ?? "", locale: locale),
+                                  kind.validPositionEntry(price: price, quantity: quantity) else {
+                                throw LocalFailure("到账份额须大于零。份额分红的单价须为零，红利再投的单价须大于零。")
+                            }
+                        }
                         guard let id = values[pk], !id.isEmpty else { throw LocalFailure("缺少主键。") }
                         let query = "SELECT * FROM \(table.name) WHERE \(table.key)=?"
                         if let existing = try self.query(query, [id]).first {
@@ -121,7 +131,7 @@ private extension LocalTable {
             guard let number = Int32(value) else { throw invalid }
             return String(number)
         case "trade_type":
-            guard ["BUY","SELL","DIVIDEND"].contains(value) else { throw invalid }
+            guard TradeKind(rawValue: value) != nil else { throw invalid }
         case "status", "quote_status", "history_status":
             guard ["pending","ok","error"].contains(value) else { throw invalid }
         case "history":

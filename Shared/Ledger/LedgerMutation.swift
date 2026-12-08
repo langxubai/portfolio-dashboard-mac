@@ -23,30 +23,30 @@ extension PortfolioSnapshot {
 
     func saleAvailability(accountID: String, assetID: String, at time: Date) -> SaleAvailability {
         let precision = SharePrecision(assetType: assets.first { $0.id == assetID }?.assetType)
-        func matches(_ entry: LedgerEntry) -> Bool {
-            entry.accountID == accountID && entry.assetID == assetID && entry.quantity > 0 && entry.price >= 0
+        func positionKind(_ entry: LedgerEntry) -> TradeKind? {
+            guard entry.accountID == accountID, entry.assetID == assetID,
+                  let kind = TradeKind(rawValue: entry.tradeType),
+                  kind.validPositionEntry(price: entry.price, quantity: entry.quantity) else { return nil }
+            return kind
         }
         var balance: Decimal = 0
         // Existing same-time entries precede this order. Records are stored newest first.
-        for entry in records.reversed() where entry.date <= time && matches(entry) {
-            switch entry.tradeType {
-            case "BUY": balance += entry.quantity
-            case "SELL": balance = max(0, precision.normalized(balance - entry.quantity, beforeSale: balance))
-            default: break
-            }
+        for entry in records.reversed() where entry.date <= time {
+            guard let kind = positionKind(entry) else { continue }
+            if kind.addsShares { balance += entry.quantity }
+            else { balance = max(0, precision.normalized(balance - entry.quantity, beforeSale: balance)) }
         }
         // Work backwards to reserve shares for every subsequent sale. A small but
         // necessary reserve must survive normalization after each earlier sale.
         var required: Decimal = 0
         func reserve(_ entry: LedgerEntry) {
-            guard matches(entry) else { return }
-            switch entry.tradeType {
-            case "BUY": required = max(0, required - entry.quantity)
-            case "SELL":
+            guard let kind = positionKind(entry) else { return }
+            if kind.addsShares {
+                required = max(0, required - entry.quantity)
+            } else {
                 // The later sale may have more shares than its bare minimum.
                 // Even two tiny sales need a nonzero reserve after the first.
                 required = precision.requiredReserve(required) + entry.quantity
-            default: break
             }
         }
         scheduledRecords.reversed().forEach(reserve)
@@ -138,17 +138,26 @@ extension LedgerChange {
                   snapshot.assets.contains(where: { $0.id == trade.assetID }) else {
                 throw InvalidChange("请选择有效的账户和资产。若刚刚修改过账本，请重新同步。")
             }
-            guard ["BUY", "SELL", "DIVIDEND"].contains(trade.tradeType) else {
-                throw InvalidChange("请选择买入、卖出或分红。")
+            guard let kind = TradeKind(rawValue: trade.tradeType) else {
+                throw InvalidChange("请选择有效的交易类型。")
+            }
+            if kind.dividendShares && precision == .shared {
+                throw InvalidChange("共享账本暂不支持份额分红或红利再投，请使用本地账本。")
+            }
+            if kind == .shareDividend && trade.price != 0 {
+                throw InvalidChange("份额分红仅记录到账数量。如有再投成交价，请选择红利再投。")
             }
             guard trade.tradeTime <= now, trade.tradeTime.timeIntervalSinceReferenceDate.isFinite else {
                 throw InvalidChange("交易时间不能晚于当前时间。")
             }
-            for (number, digits) in [(trade.price, 4), (trade.quantity, precision.quantityDigits)] {
+            var fields = [(trade.quantity, precision.quantityDigits)]
+            if kind != .shareDividend { fields.append((trade.price, 4)) }
+            for (number, digits) in fields {
                 var value = number
                 var rounded = Decimal()
                 NSDecimalRound(&rounded, &value, digits, .plain)
                 guard !value.isNaN, value > 0, value < 100_000_000_000_000, rounded == value else {
+                    if kind == .shareDividend { throw InvalidChange("到账份额须为正，最多 14 位整数、8 位小数。") }
                     throw InvalidChange("单价和数量须为正，整数最多 14 位。" + precision.guidance)
                 }
             }
@@ -156,7 +165,7 @@ extension LedgerChange {
                 let sale = snapshot.saleAvailability(accountID: trade.accountID, assetID: trade.assetID,
                                                      at: trade.tradeTime)
                 guard trade.quantity <= sale.limit || sale.closesWithRemainder(trade.quantity) else {
-                    throw InvalidChange("按交易时间和后续流水计算，最多可卖 \(sale.limit) 份。")
+                    throw InvalidChange("按交易时间和后续流水计算，最多可卖 \(sale.limit) 份。请核对账户、买卖方向、数量和时间。")
                 }
             }
         }

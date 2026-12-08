@@ -85,7 +85,7 @@ struct AssetsView: View {
                 }
             }
             Divider()
-            Label("这里列出全部已添加的资产。录入买入交易后，资产才会出现在持仓里。", systemImage: "info.circle")
+            Label("这里列出全部已添加的资产。买入、份额分红或红利再投到账后，资产会出现在持仓里。", systemImage: "info.circle")
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 18).padding(.vertical, 11)
         }

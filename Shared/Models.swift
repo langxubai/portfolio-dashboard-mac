@@ -15,6 +15,8 @@ struct PortfolioSnapshot: Codable {
     var assets: [LedgerAsset] = []
     // Keep scheduled trades out of current positions, but reserve their future sales.
     var scheduledRecords: [LedgerEntry] = []
+    // Optional so snapshots written before 0.7.4 still decode with their text warnings.
+    var warningDetails: [LedgerWarning]? = nil
 }
 
 struct Holding: Identifiable, Codable {

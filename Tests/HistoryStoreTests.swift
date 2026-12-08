@@ -32,6 +32,17 @@ final class HistoryStoreTests: XCTestCase {
         try XCTUnwrap(db.historyRows(at: date ?? friday, force: force).first { $0.id == fund.id })
     }
 
+    func testFirstDistributionStartsHistoryEvenWithoutAPurchase() throws {
+        let db = try setupDatabase()
+        for (kind, date, price) in [("REINVEST", "2025-01-08", 10), ("SHARE_DIVIDEND", "2025-01-07", 0)] {
+            try db.save(.record(.init(id: UUID().uuidString.lowercased(), accountID: account.id,
+                                      assetID: fund.id, tradeType: kind, tradeTime: stamp(date + "T17:00:00Z"),
+                                      quantity: 1, price: Decimal(price))))
+            XCTAssertEqual(try row(db).firstTrade, date)
+            XCTAssertFalse(try row(db).ranges.isEmpty)
+        }
+    }
+
     func testSoldAndBackdatedAssetsAndFailureCooldown() throws {
         let db = try setupDatabase()
         XCTAssertTrue(try row(db, force: true).ranges.isEmpty)

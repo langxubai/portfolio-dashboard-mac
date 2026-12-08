@@ -173,11 +173,12 @@ struct HistoryPanel: View {
 
 struct PerformanceView: View {
     let snapshot: PortfolioSnapshot
+    let inspect: (WarningTarget) -> Void
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                SnapshotWarnings(snapshot: snapshot)
+                SnapshotWarnings(snapshot: snapshot, inspect: inspect)
                 HistoryPanel(points: snapshot.performance)
                 Text("历史市值按当前汇率折算成人民币。区间收益率根据所选首尾两天的累计收益率复合计算，累计曲线以最早可估值日为起点。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -36,21 +36,27 @@ struct TradeInput {
     let enteredAmount: Decimal?
     var amount: Decimal { price * quantity }
 
-    init(basis: Basis, price: String, quantity: String, amount: String, precision: TradePrecision = .local) throws {
-        func parse(_ text: String, digits: Int = 4, total: Bool = false) throws -> Decimal {
-            let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parts = cleaned.split(separator: ".", omittingEmptySubsequences: false)
-            guard (1...2).contains(parts.count),
-                  cleaned.utf8.allSatisfy({ $0 == 46 || (48...57).contains($0) }),
-                  let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")),
-                  value > 0 else { throw InputError.number }
-            guard parts.count < 2 || parts[1].count <= (total ? precision.amountDigits : digits) else {
-                throw InputError.precision(precision)
-            }
-            guard parts[0].count <= (total ? 28 : 14), parts.joined().count <= 38 else { throw InputError.range }
-            return value
+    private static func parse(_ text: String, precision: TradePrecision, digits: Int = 4, total: Bool = false) throws -> Decimal {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = cleaned.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...2).contains(parts.count),
+              cleaned.utf8.allSatisfy({ $0 == 46 || (48...57).contains($0) }),
+              let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")),
+              value > 0 else { throw InputError.number }
+        guard parts.count < 2 || parts[1].count <= (total ? precision.amountDigits : digits) else {
+            throw InputError.precision(precision)
         }
+        guard parts[0].count <= (total ? 28 : 14), parts.joined().count <= 38 else { throw InputError.range }
+        return value
+    }
 
+    init(dividendShares text: String) throws {
+        quantity = try Self.parse(text, precision: .local, digits: TradePrecision.local.quantityDigits)
+        price = 0
+        enteredAmount = nil
+    }
+
+    init(basis: Basis, price: String, quantity: String, amount: String, precision: TradePrecision = .local) throws {
         func rounded(_ value: Decimal, digits: Int = 4) -> Decimal {
             var input = value, output: Decimal = 0
             NSDecimalRound(&output, &input, digits, .plain)
@@ -59,18 +65,18 @@ struct TradeInput {
 
         switch basis {
         case .priceQuantity:
-            self.price = try parse(price)
-            self.quantity = try parse(quantity, digits: precision.quantityDigits)
+            self.price = try Self.parse(price, precision: precision)
+            self.quantity = try Self.parse(quantity, precision: precision, digits: precision.quantityDigits)
             enteredAmount = nil
         case .quantityAmount:
-            let total = try parse(amount, total: true)
+            let total = try Self.parse(amount, precision: precision, total: true)
             enteredAmount = total
-            self.quantity = try parse(quantity, digits: precision.quantityDigits)
+            self.quantity = try Self.parse(quantity, precision: precision, digits: precision.quantityDigits)
             self.price = rounded(total / self.quantity)
         case .priceAmount:
-            let total = try parse(amount, total: true)
+            let total = try Self.parse(amount, precision: precision, total: true)
             enteredAmount = total
-            self.price = try parse(price)
+            self.price = try Self.parse(price, precision: precision)
             self.quantity = rounded(total / self.price, digits: precision.quantityDigits)
         }
         let limit: Decimal = 100_000_000_000_000

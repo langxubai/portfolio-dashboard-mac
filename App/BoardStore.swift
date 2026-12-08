@@ -307,6 +307,11 @@ final class BoardStore: ObservableObject {
             latest.holdings[i] = item
         }
         latest.asOf = .now
+        var freshRates = Set<String>()
+        if let fx, let date = LedgerDates.parse(fx.date), latest.asOf.timeIntervalSince(date) <= 5 * 86400 {
+            freshRates = Set(fx.rates.filter { $0.value > 0 }.keys)
+        }
+        latest.reconcileHoldingWarnings(freshRates: freshRates)
         snapshot = latest
         let unavailable = assets.count - updated.count
         var info = isLocal ? "已刷新本地账本" : "已同步账本"
@@ -334,6 +339,7 @@ private extension PortfolioSnapshot {
             holdings[index].source = old.source
             holdings[index].stale = old.stale
         }
+        reconcileHoldingWarnings()
     }
 }
 

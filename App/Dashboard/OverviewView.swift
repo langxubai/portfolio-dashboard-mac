@@ -117,6 +117,7 @@ private struct LargestHoldings: View {
 
 struct OverviewView: View {
     let snapshot: PortfolioSnapshot
+    let inspect: (WarningTarget) -> Void
 
     var body: some View {
         let valued = snapshot.holdings.filter { $0.valueCNY != nil }
@@ -141,7 +142,7 @@ struct OverviewView: View {
                     }
                     .fixedSize(horizontal: true, vertical: true)
                 }.padding(.horizontal, 4).padding(.vertical, 4)
-                SnapshotWarnings(snapshot: snapshot)
+                SnapshotWarnings(snapshot: snapshot, inspect: inspect)
                 HistoryPanel(points: snapshot.performance, compact: true)
                 HStack(alignment: .top, spacing: 16) {
                     AllocationPanel(holdings: valued)

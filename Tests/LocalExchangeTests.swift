@@ -42,6 +42,59 @@ final class LocalExchangeTests: XCTestCase {
         return try LedgerTransfer.parse([file])
     }
 
+    func testBackfillPersistsAndResolvesImportedSaleOnlyAfterEnoughUnitsArrive() throws {
+        let db = try open()
+        let saleID = UUID().uuidString.lowercased()
+        let sale = "2026-01-05 12:00:00+00"
+        let sold = TableBatch(table: "transactions",
+                              columns: ["id","account_id","asset_id","trade_type","price","quantity","trade_time","created_at"],
+                              rows: [[saleID, account, asset, "SELL", "12", "7.00010009", sale, sale]])
+        try db.commit(db.preview(fixture() + [sold]))
+        func snapshot() throws -> PortfolioSnapshot { try open().ledger().snapshot(at: .now) }
+        func credit(_ type: String, _ day: String, _ price: Decimal) throws {
+            try db.save(.record(.init(id: UUID().uuidString.lowercased(), accountID: account, assetID: asset,
+                                      tradeType: type, tradeTime: try XCTUnwrap(LedgerDates.parse(day)),
+                                      quantity: 1, price: price)))
+        }
+        let issue = try XCTUnwrap(snapshot().warningDetails?.first { $0.kind == .oversold })
+        XCTAssertEqual(issue.accountID, account)
+        XCTAssertEqual(issue.assetID, asset)
+        try credit("SHARE_DIVIDEND", "2026-01-03T12:00:00Z", 0)
+        XCTAssertTrue(try snapshot().warningDetails?.contains { $0.kind == .oversold } == true)
+        try credit("REINVEST", "2026-01-04T12:00:00Z", 10)
+        let fixed = try snapshot()
+        XCTAssertFalse(fixed.warningDetails?.contains { $0.kind == .oversold } == true)
+        XCTAssertTrue(fixed.holdings.isEmpty)
+        XCTAssertEqual(fixed.records.first { $0.id == saleID }?.quantity, Decimal(string: "7.00010009"))
+        XCTAssertEqual(try fixed.deletion(accountID: account).records.count, 4)
+    }
+
+    func testDistributionImportValidationAndBackupRoundTrip() throws {
+        let source = try open()
+        let base = try fixture()
+        func batch(_ type: String, _ price: String, _ quantity: String) -> TableBatch {
+            TableBatch(table: "transactions",
+                       columns: ["id","account_id","asset_id","quantity","trade_type","price","trade_time","created_at"],
+                       rows: [[UUID().uuidString, account, asset, quantity, type, price, stamp, stamp]])
+        }
+        for bad in [batch("SHARE_DIVIDEND", "1", "1"), batch("SHARE_DIVIDEND", "0", "0"),
+                    batch("REINVEST", "0", "1"), batch("REINVEST", "2", "-1")] {
+            XCTAssertThrowsError(try source.preview(base + [bad]))
+        }
+        try source.commit(source.preview(base + [batch("SHARE_DIVIDEND", "0", "0.12345678"),
+                                                 batch("REINVEST", "5.1111", "0.1")]))
+        let records = try source.export(all)
+        for sql in [true, false] {
+            let url = root.appendingPathComponent(sql ? "saved.sql" : "csv")
+            try LocalExport.write(records, sql: sql, to: url)
+            let files = try sql ? [url] : FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+            let restored = try open(sql ? "sql-backup" : "csv-backup")
+            try restored.commit(restored.preview(LedgerTransfer.parse(files)))
+            XCTAssertEqual(try restored.export(all), records)
+            XCTAssertEqual(try restored.ledger().snapshot(at: .now).holdings.first?.quantity, Decimal(string: "5.22355687"))
+        }
+    }
+
     func testEntireLedgerRestoresFromEitherFormatWithNoLoss() throws {
         let source = try open()
         let plan = try source.preview(fixture())

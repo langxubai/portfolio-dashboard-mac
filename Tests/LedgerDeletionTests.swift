@@ -58,17 +58,20 @@ final class LedgerDeletionTests: XCTestCase {
         XCTAssertEqual(remaining.holdings.map(\.accountID), [other.id])
     }
 
-    func testLaterRepurchaseBlocksSuggestionForEarlierClosedRoundTrip() throws {
+    func testLaterRepurchaseIsNotIncludedWhenChoosingEarlierClosedRoundTrip() throws {
         let (_, db) = try database()
         let buy = try add(db, "BUY", 0)
-        try add(db, "SELL", 1)
-        try add(db, "BUY", 2)
+        let sale = try add(db, "SELL", 1)
+        let later = try add(db, "BUY", 2)
         let current = try snapshot(db)
         let row = try XCTUnwrap(current.records.first { $0.id == buy })
-        XCTAssertNil(current.closedTrades(containing: row))
+        let group = try XCTUnwrap(current.closedTrades(containing: row))
+        XCTAssertEqual(group.records.map(\.id), [sale, buy])
+        try db.delete(group)
+        XCTAssertEqual(try snapshot(db).records.map(\.id), [later])
     }
 
-    func testUnpricedFractionalHoldingBlocksBothDeletions() throws {
+    func testUnpricedFractionalHoldingBlocksOnlyAccountRemoval() throws {
         let (_, db) = try database()
         let buy = try add(db, "BUY", 0, quantity: Decimal(string: "1.0001")!)
         let sell = try add(db, "SELL", 1)
@@ -77,33 +80,80 @@ final class LedgerDeletionTests: XCTestCase {
         let holding = try XCTUnwrap(current.holdings.first)
         XCTAssertNil(holding.price)
         XCTAssertEqual(holding.quantity, Decimal(string: "0.0001")!)
-        XCTAssertThrowsError(try current.deletion(recordIDs: [buy, sell]))
-        XCTAssertThrowsError(try current.deletion(recordIDs: [dividend]))
+        XCTAssertNoThrow(try current.deletion(recordIDs: [buy, sell]))
+        XCTAssertNoThrow(try current.deletion(recordIDs: [dividend]))
         XCTAssertThrowsError(try current.deletion(accountID: primary.id))
         XCTAssertEqual(try db.rows("transactions").count, 3)
     }
 
-    func testOneSidedDeletionAndIncompleteSelectionsAreRejected() throws {
+    func testOneSidedDeletionCanReopenPositionButIncompleteSelectionsAreRejected() throws {
         let (_, db) = try database()
         let buy = try add(db, "BUY", 0)
         let sell = try add(db, "SELL", 1)
         let current = try snapshot(db)
         XCTAssertTrue(current.holdings.isEmpty)
-        XCTAssertThrowsError(try current.deletion(recordIDs: [buy]))
-        XCTAssertThrowsError(try current.deletion(recordIDs: [sell]))
+        XCTAssertNoThrow(try current.deletion(recordIDs: [buy]))
+        let plan = try current.deletion(recordIDs: [sell])
         XCTAssertThrowsError(try current.deletion(recordIDs: []))
         XCTAssertThrowsError(try current.deletion(recordIDs: [buy, sell, "missing"]))
         XCTAssertThrowsError(try current.deletion(accountID: "missing"))
+        XCTAssertEqual(try db.rows("transactions").count, 2)
+        try db.delete(plan)
+        let after = try snapshot(db)
+        XCTAssertEqual(after.records.map(\.id), [buy])
+        XCTAssertEqual(after.holdings.first?.quantity, 1)
+        XCTAssertThrowsError(try after.deletion(accountID: primary.id))
     }
 
-    func testZeroNetQuantityStillRejectsIntermediateOversell() throws {
+    func testDeletionCanLeaveIntermediateOversellWithWarningAndNewSalesRemainChecked() throws {
         let (_, db) = try database()
         let firstBuy = try add(db, "BUY", 0)
-        try add(db, "SELL", 1)
-        try add(db, "BUY", 2)
+        let firstSale = try add(db, "SELL", 1)
+        let laterBuy = try add(db, "BUY", 2)
         let lastSale = try add(db, "SELL", 3)
         // The remaining sale would precede the remaining purchase.
-        XCTAssertThrowsError(try snapshot(db).deletion(recordIDs: [firstBuy, lastSale]))
+        try db.delete(snapshot(db).deletion(recordIDs: [firstBuy, lastSale]))
+        let after = try snapshot(db)
+        XCTAssertEqual(after.records.map(\.id), [laterBuy, firstSale])
+        let warning = try XCTUnwrap(after.warningDetails?.first { $0.kind == .oversold })
+        XCTAssertEqual(warning.accountID, primary.id)
+        XCTAssertEqual(warning.assetID, fund.id)
+        XCTAssertTrue(after.warnings.contains(LedgerWarning.Kind.oversold.title))
+        XCTAssertThrowsError(try after.deletion(accountID: primary.id))
+        XCTAssertThrowsError(try add(db, "SELL", 3, quantity: 2))
+        XCTAssertEqual(try db.rows("transactions").count, 2)
+        try add(db, "BUY", 0)
+        let restored = try snapshot(db)
+        XCTAssertFalse(restored.warningDetails?.contains { $0.kind == .oversold } == true)
+        XCTAssertEqual(restored.holdings.first?.quantity, 1)
+    }
+
+    func testWrongSideSaleCanBeRemovedAndReenteredAsPurchaseAfterReopen() throws {
+        let (url, db) = try database()
+        let wrong = try add(db, "BUY", 0, quantity: 5)
+        let sale = try add(db, "SELL", 1, quantity: 3)
+        // A legacy import can contain a wrong direction that new entry would reject.
+        try db.execute("UPDATE transactions SET trade_type='SELL' WHERE id=?", [wrong])
+        let before = try snapshot(db)
+        XCTAssertEqual(before.warningDetails?.filter { $0.kind == .oversold }.count, 2)
+        XCTAssertThrowsError(try before.deletion(accountID: primary.id))
+        let plan = try before.deletion(recordIDs: [wrong])
+        XCTAssertNil(plan.account)
+        XCTAssertEqual(plan.records.map(\.id), [wrong])
+        try db.delete(plan)
+        let reopened = try LocalDatabase(url: url)
+        let partial = try snapshot(reopened)
+        XCTAssertEqual(partial.records.map(\.id), [sale])
+        XCTAssertEqual(partial.warningDetails?.filter { $0.kind == .oversold }.count, 1)
+        XCTAssertThrowsError(try add(reopened, "SELL", 0, quantity: 5))
+        let corrected = try add(reopened, "BUY", 0, quantity: 5)
+        let after = try snapshot(db)
+        XCTAssertEqual(after.records.map(\.id), [sale, corrected])
+        XCTAssertFalse(after.warningDetails?.contains { $0.kind == .oversold } == true)
+        XCTAssertEqual(after.holdings.first?.quantity, 2)
+        XCTAssertThrowsError(try add(db, "SELL", 2, quantity: 3))
+        try add(db, "SELL", 2, quantity: 2)
+        XCTAssertTrue(try snapshot(db).holdings.isEmpty)
     }
 
     func testSelectedRoundTripAndDividendDeleteIndependently() throws {
@@ -133,7 +183,7 @@ final class LedgerDeletionTests: XCTestCase {
         let held = try add(db, "BUY", 2, asset: custom)
         let current = try snapshot(db)
         XCTAssertThrowsError(try current.deletion(accountID: primary.id))
-        XCTAssertThrowsError(try current.deletion(recordIDs: [buy, sale, held]))
+        XCTAssertNoThrow(try current.deletion(recordIDs: [buy, sale, held]))
         try db.delete(current.deletion(recordIDs: [buy, sale]))
         let after = try snapshot(db)
         XCTAssertEqual(after.records.map(\.id), [held])
@@ -179,7 +229,7 @@ final class LedgerDeletionTests: XCTestCase {
         XCTAssertEqual(try snapshot(db).accounts.map(\.id), [other.id])
     }
 
-    func testFutureTransactionBlocksDeletionOfAffectedRecordsAndAccount() throws {
+    func testFutureTransactionOnlyBlocksAccountAndCannotBeSelectedFromVisibleRecords() throws {
         let (_, db) = try database()
         let buy = try add(db, "BUY", 0)
         let sale = try add(db, "SELL", 1)
@@ -190,22 +240,27 @@ final class LedgerDeletionTests: XCTestCase {
         XCTAssertTrue(current.holdings.isEmpty)
         XCTAssertEqual(current.scheduledRecords.map(\.id), [future])
         XCTAssertThrowsError(try current.deletion(accountID: primary.id))
-        XCTAssertThrowsError(try current.deletion(recordIDs: [buy, sale]))
         XCTAssertThrowsError(try current.deletion(recordIDs: [future]))
+        try db.delete(current.deletion(recordIDs: [buy, sale]))
+        XCTAssertEqual(try snapshot(db).scheduledRecords.map(\.id), [future])
+        XCTAssertTrue(try snapshot(db).records.isEmpty)
     }
 
     func testUnlinkedImportedTradePreventsAccountRemoval() throws {
         let (_, db) = try database()
         let id = try add(db, "BUY", 0)
+        let visible = try add(db, "DIVIDEND", 1)
         try db.execute("UPDATE transactions SET asset_id=NULL WHERE id=?", [id])
         let current = try snapshot(db)
-        XCTAssertTrue(current.records.isEmpty)
+        XCTAssertEqual(current.records.map(\.id), [visible])
         XCTAssertTrue(current.holdings.isEmpty)
         XCTAssertThrowsError(try current.deletion(accountID: primary.id))
+        try db.delete(current.deletion(recordIDs: [visible]))
+        XCTAssertEqual(try db.rows("transactions").first?["id"], id)
         XCTAssertEqual(try db.rows("transactions").count, 1)
     }
 
-    func testConcurrentPriceChangeAndNewPositionInvalidateConfirmation() throws {
+    func testSelectedPriceChangeInvalidatesBothPlansButNewPositionOnlyInvalidatesAccountPlan() throws {
         let (url, db) = try database()
         let buy = try add(db, "BUY", 0)
         let sale = try add(db, "SELL", 1)
@@ -219,10 +274,29 @@ final class LedgerDeletionTests: XCTestCase {
         let refreshed = try snapshot(db)
         let trades = try refreshed.deletion(recordIDs: [buy, sale])
         let account = try refreshed.deletion(accountID: primary.id)
-        try add(writer, "BUY", 2)
-        XCTAssertThrowsError(try db.delete(trades))
+        let added = try add(writer, "BUY", 2)
         XCTAssertThrowsError(try db.delete(account))
-        XCTAssertEqual(try snapshot(db).records.count, 3)
+        try db.delete(trades)
+        XCTAssertEqual(try snapshot(db).records.map(\.id), [added])
+    }
+
+    func testUnselectedChangeSurvivesButMissingSelectedRowCancelsEntireBatch() throws {
+        let (url, db) = try database()
+        let first = try add(db, "BUY", 0)
+        let second = try add(db, "BUY", 1)
+        let third = try add(db, "BUY", 2)
+        let writer = try LocalDatabase(url: url)
+        let plan = try snapshot(db).deletion(recordIDs: [first, second])
+        try writer.execute("UPDATE transactions SET quantity='8' WHERE id=?", [third])
+        try db.delete(plan)
+        let surviving = try snapshot(db)
+        XCTAssertEqual(surviving.records.map(\.id), [third])
+        XCTAssertEqual(surviving.holdings.first?.quantity, 8)
+        let fourth = try add(db, "BUY", 3)
+        let batch = try snapshot(db).deletion(recordIDs: [third, fourth])
+        try writer.delete(snapshot(writer).deletion(recordIDs: [third]))
+        XCTAssertThrowsError(try db.delete(batch))
+        XCTAssertEqual(try snapshot(db).records.map(\.id), [fourth])
     }
 
     func testFailedAccountDeleteRollsBackTransactionDeletes() throws {

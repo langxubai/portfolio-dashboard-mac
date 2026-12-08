@@ -58,7 +58,7 @@ struct LedgerData {
         let market = Dictionary(uniqueKeysWithValues: quotes.map { ($0.id, $0) })
         var manualPrices: [String: Manual] = [:]
         var exchange: [String: Decimal] = ["CNY": 1]
-        var warnings = Set<String>()
+        var issues: [LedgerWarning] = []
         var staleCurrencies = Set<String>()
         for row in rates where row.baseCurrency == "CNY" && row.targetCurrency != "CNY" {
             guard let rate = row.rate, rate > 0 else { continue }
@@ -71,15 +71,18 @@ struct LedgerData {
 
         var history = LedgerTimeline()
         let usedIDs = Set(trades.compactMap(\.assetId))
-        for row in quotes where usedIDs.contains(row.assetId) && instruments[row.assetId]?.assetType != "Custom" {
+        for row in quotes where usedIDs.contains(row.assetId) {
+            guard let item = instruments[row.assetId], item.assetType != "Custom" else { continue }
+            var lastCachedDay: String?
             for (day, close) in row.history where close >= 0 {
                 history.close[day, default: [:]][row.assetId] = close
+                if row.historyStatus != "ok", day > (lastCachedDay ?? "") { lastCachedDay = day }
             }
-            if row.historyStatus != "ok" && !row.history.isEmpty {
-                warnings.insert("部分历史行情沿用上次成功的数据。")
+            if let latest = lastCachedDay {
+                issues.append(.init(kind: .cachedHistory, assetID: row.assetId,
+                                    detail: "缓存中最新的行情日期为 \(latest)"))
             }
-            if let price = row.currentPrice, price >= 0, let date = LedgerDates.parse(row.quoteAsOf),
-               let item = instruments[row.assetId] {
+            if let price = row.currentPrice, price >= 0, let date = LedgerDates.parse(row.quoteAsOf) {
                 // Date-only values already describe a trading day. A full
                 // timestamp needs to be interpreted in the exchange time zone.
                 let key = row.quoteAsOf?.count == 10 ? date.formatted(LedgerDates.day)
@@ -103,11 +106,14 @@ struct LedgerData {
         var keys: [String: (String, String, Asset)] = [:]
         // The database provides a stable order for ties (trade_time, created_at, id).
         for trade in trades {
-            // Every reference counts for deletion, even a future or malformed trade.
+            // Every reference counts for account deletion, even a future or malformed trade.
             if let id = trade.accountId { counts[id, default: 0] += 1 }
             guard let accountID = trade.accountId, let assetID = trade.assetId,
                   let asset = instruments[assetID], let name = names[accountID] else {
-                warnings.insert("有流水缺少账户或资产关联，已跳过。")
+                let missing = [trade.accountId.flatMap { names[$0] } == nil ? "账户" : nil,
+                               trade.assetId.flatMap { instruments[$0] } == nil ? "资产" : nil].compactMap { $0 }
+                issues.append(.init(kind: .missingLink, assetID: trade.assetId, accountID: trade.accountId,
+                                    detail: "\(LedgerWarning.tradeTime(trade.tradeTime)) · 缺少\(missing.joined(separator: "和")) · 交易编号 \(trade.id)"))
                 continue
             }
             let key = accountID + "/" + assetID
@@ -120,23 +126,28 @@ struct LedgerData {
                 continue
             }
             records.append(entry)
-            if trade.tradeType == "DIVIDEND" { continue }
-            guard trade.price >= 0, trade.quantity > 0, ["BUY", "SELL"].contains(trade.tradeType) else {
-                warnings.insert("有流水的方向、数量或价格异常，未纳入估值。")
+            if trade.tradeType == TradeKind.dividend.rawValue { continue }
+            guard let kind = TradeKind(rawValue: trade.tradeType),
+                  kind.validPositionEntry(price: trade.price, quantity: trade.quantity) else {
+                issues.append(.init(kind: .invalidTrade, assetID: assetID, accountID: accountID,
+                                    detail: "\(LedgerWarning.tradeTime(trade.tradeTime)) · \(trade.tradeType) · 数量 \(trade.quantity) · 单价 \(trade.price)"))
                 continue
             }
             var lot = lots[key] ?? Lot()
             let delta: Decimal
             let flowQuantity: Decimal
-            if trade.tradeType == "BUY" {
+            if kind.addsShares {
                 delta = trade.quantity
-                flowQuantity = delta
+                // Both distributions are internal returns. Only an ordinary
+                // purchase adds external funds. Free shares carry zero price.
+                flowQuantity = kind == .buy ? delta : 0
                 lot.cost += delta * trade.price
             } else {
                 let remaining = SharePrecision(assetType: asset.assetType)
                     .normalized(lot.quantity - trade.quantity, beforeSale: lot.quantity)
                 if remaining < 0 {
-                    warnings.insert("发现超出持仓的卖出，按当时可用份额计算。")
+                    issues.append(.init(kind: .oversold, assetID: assetID, accountID: accountID,
+                                        detail: "\(LedgerWarning.tradeTime(trade.tradeTime)) · 卖出 \(trade.quantity) 份 · 可用 \(lot.quantity) 份 · 超出 \(-remaining) 份"))
                 }
                 guard lot.quantity > 0 else { continue }
                 delta = max(0, remaining) - lot.quantity
@@ -163,9 +174,18 @@ struct LedgerData {
             let stale = price == nil || (!custom && (quote?.quoteStatus != "ok" ||
                 now.timeIntervalSince(quote?.quoteFetchedAt ?? .distantPast) > 900 ||
                 now.timeIntervalSince(date ?? .distantPast) > 5 * 86400))
-            if exchange[currency] == nil { warnings.insert("缺少 \(currency)/CNY 汇率，相关仓位未计入总额。") }
-            if staleCurrencies.contains(currency) { warnings.insert("\(currency)/CNY 使用较早的参考汇率。") }
-            if price == nil { warnings.insert("部分仓位缺少报价，未计入总额。") }
+            if exchange[currency] == nil {
+                issues.append(.init(kind: .missingRate, assetID: asset.id, accountID: accountID,
+                                    detail: "缺少 \(currency)/CNY 汇率"))
+            }
+            if staleCurrencies.contains(currency) {
+                issues.append(.init(kind: .staleRate, assetID: asset.id, accountID: accountID,
+                                    detail: "\(currency)/CNY 参考汇率可能已过期"))
+            }
+            if price == nil {
+                issues.append(.init(kind: .missingPrice, assetID: asset.id, accountID: accountID,
+                                    detail: custom ? "尚无可用的手工价格" : "未取得 \(currency) 报价"))
+            }
             holdings.append(Holding(id: key, assetID: asset.id, account: account, symbol: asset.symbol,
                                     name: asset.name, assetType: asset.assetType, currency: currency,
                                     quantity: lot.quantity, averageCost: lot.cost / lot.quantity,
@@ -173,7 +193,9 @@ struct LedgerData {
                                     source: custom ? "manual" : quote?.source, stale: stale, accountID: accountID,
                                     quoteDay: !custom && quote?.quoteAsOf?.count == 10 ? quote?.quoteAsOf : nil))
         }
-        let points = history.series(through: now, warnings: &warnings)
+        var gaps = ValuationGaps()
+        let points = history.series(through: now, gaps: &gaps)
+        issues += gaps.warnings(for: instruments)
         holdings.sort {
             let left = $0.valueCNY ?? -1, right = $1.valueCNY ?? -1
             return left == right ? $0.id < $1.id : left > right
@@ -186,8 +208,9 @@ struct LedgerData {
             LedgerAsset(id: $0.id, symbol: $0.symbol, name: $0.name, assetType: $0.assetType, currency: $0.currency)
         }.sorted { $0.symbol.localizedStandardCompare($1.symbol) == .orderedAscending }
         return PortfolioSnapshot(asOf: now, holdings: holdings, records: records.reversed(),
-                                 performance: points, warnings: warnings.sorted(),
-                                 accounts: accountList, assets: assetList, scheduledRecords: scheduled)
+                                 performance: points, warnings: LedgerWarning.summaries(issues),
+                                 accounts: accountList, assets: assetList, scheduledRecords: scheduled,
+                                 warningDetails: issues)
     }
 }
 
@@ -200,7 +223,7 @@ private struct LedgerTimeline {
     var changes: [String: [Change]] = [:]
     var fx: [String: Decimal] = [:]
 
-    func series(through now: Date, warnings: inout Set<String>) -> [ChartPoint] {
+    func series(through now: Date, gaps: inout ValuationGaps) -> [ChartPoint] {
         guard let start = changes.keys.min() else { return [] }
         let end = ManualPriceDay.key(now)
         var units: [String: Decimal] = [:], prices: [String: Decimal] = [:]
@@ -216,13 +239,21 @@ private struct LedgerTimeline {
             for trade in changes[day] ?? [] {
                 units[trade.id, default: 0] += trade.quantity
                 if units[trade.id] == 0 { units[trade.id] = nil }
-                guard let rate = fx[trade.id] else { complete = false; continue }
+                guard let rate = fx[trade.id] else {
+                    gaps.record(trade.id, day: day, missingRate: true)
+                    complete = false
+                    continue
+                }
                 let flow = trade.cashFlow * rate
                 if flow > 0 { buys += flow } else { sales -= flow }
             }
             if units.isEmpty && changes[day] == nil { continue }
             for (id, quantity) in units {
-                guard let price = prices[id], let rate = fx[id] else { complete = false; break }
+                guard let price = prices[id], let rate = fx[id] else {
+                    gaps.record(id, day: day, missingPrice: prices[id] == nil, missingRate: fx[id] == nil)
+                    complete = false
+                    continue
+                }
                 value += quantity * price * rate
             }
             guard complete else {
@@ -230,7 +261,6 @@ private struct LedgerTimeline {
                 result.removeAll(keepingCapacity: true)
                 index = 1
                 previous = nil
-                warnings.insert("部分日期缺少完整估值，曲线仅展示最近连续可估值区间。")
                 continue
             }
             if let previous, previous + buys > 0 {

@@ -10,7 +10,9 @@ final class PrivacyTests: XCTestCase {
         }
         let holdings = [row("1", "Stock", "AAA", 20), row("2", "Stock", "AAA", 40),
                         row("3", "Custom", "MYFAMILY", 40), row("4", "ETF", "NONE", nil)]
-        let snapshot = PortfolioSnapshot(asOf: .now, holdings: holdings, records: [], performance: [], warnings: ["confidential"])
+        let snapshot = PortfolioSnapshot(asOf: .now, holdings: holdings, records: [], performance: [], warnings: ["confidential"],
+                                         warningDetails: [.init(kind: .oversold, assetID: "private-1",
+                                                                accountID: "secret", detail: "never send this")])
         let summary = ChatAllocation(snapshot, demo: false)
         XCTAssertEqual(summary.missingRows, 1)
         XCTAssertEqual(summary.topThreePct, 100)

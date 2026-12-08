@@ -13,10 +13,10 @@ private extension HistoryRow {
     }
     var state: String {
         if manual {
-            if needsManual { return count == 0 ? "待录价" : "缺买入日价格" }
+            if needsManual { return count == 0 ? "待录价" : "缺首日价格" }
             return count == 0 ? "手动录价" : "已录价"
         }
-        if firstTrade == nil { return "暂无买入" }
+        if firstTrade == nil { return "暂无持有记录" }
         if !supported { return "暂不支持" }
         if issue != nil { return "需核对" }
         if !ranges.isEmpty { return "待补齐" }
@@ -33,6 +33,10 @@ struct HistoryManagementView: View {
     @State private var manualAsset: LedgerAsset?
     @State private var error: String?
     @State private var loading = false
+
+    init(symbol: String = "") {
+        _query = State(initialValue: symbol)
+    }
 
     private var filtered: [HistoryRow] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -101,7 +105,7 @@ struct HistoryManagementView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 Toggle("自动补齐", isOn: store.automaticHistoryBinding).toggleStyle(.switch)
-                Text("按首次买入日查询，含已清仓标的").foregroundStyle(.secondary).font(.callout)
+                Text("按首次持有日查询，含已清仓标的").foregroundStyle(.secondary).font(.callout)
                 Spacer()
                 if store.historyRunning {
                     Button("停止") { store.stopHistory() }
@@ -143,7 +147,7 @@ struct HistoryManagementView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(row.count == 0 ? "暂无价格记录" : "\(row.start ?? "—") 至 \(row.end ?? "—")")
                         .monospacedDigit()
-                    Text("共 \(row.count) 日 · 首次买入 \(row.firstTrade ?? "—")")
+                    Text("共 \(row.count) 日 · 首次持有 \(row.firstTrade ?? "—")")
                         .font(.callout).foregroundStyle(.secondary)
                 }.frame(width: 222, alignment: .leading)
                 VStack(alignment: .leading, spacing: 4) {
@@ -160,7 +164,7 @@ struct HistoryManagementView: View {
                         Button(row.count == 0 ? "补齐" : "重新下载") {
                             store.updateHistory(only: row.id, force: true)
                         }.disabled(store.busy || store.historyRunning || !row.supported || row.firstTrade == nil)
-                            .help("从首次买入日起重新获取该标的日价，失败时保留原记录")
+                            .help("从首次持有日起重新获取该标的日价，失败时保留原记录")
                             .accessibilityLabel("下载 \(row.asset.symbol) 历史行情")
                     }
                 }.frame(width: 94, alignment: .trailing)

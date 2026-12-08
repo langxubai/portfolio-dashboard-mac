@@ -63,6 +63,7 @@ struct RootView: View {
     @EnvironmentObject var monitor: MonitorController
     @EnvironmentObject var remote: SharedAlerts
     @State private var page: Page? = .overview
+    @State private var warningRequest: (source: UUID, target: WarningTarget)?
     @State private var recording = false
     @Binding var settings: Bool
 
@@ -169,6 +170,10 @@ struct RootView: View {
                 if !store.busy && !store.historyRunning { store.scheduleHistory() }
             }
         }
+        .onChange(of: page) { _, next in
+            if next != warningRequest?.target.page { warningRequest = nil }
+        }
+        .onChange(of: store.sourceRevision) { warningRequest = nil }
         .onChange(of: store.showHistory) { page = .history }
         .onChange(of: store.alertConnection, initial: true) {
             monitor.refreshState()
@@ -185,6 +190,11 @@ struct RootView: View {
         }
     }
 
+    private func inspect(_ target: WarningTarget) {
+        warningRequest = (store.sourceRevision, target)
+        page = target.page
+    }
+
     @ViewBuilder var content: some View {
         if page == .alerts {
             AlertsView()
@@ -197,12 +207,15 @@ struct RootView: View {
                     }
                 }
         } else if let snapshot = store.snapshot {
+            // A new ledger must not be seeded with the previous ledger's filter,
+            // even in the first render before onChange clears the old request.
+            let warningTarget = warningRequest?.source == store.sourceRevision ? warningRequest?.target : nil
             switch page ?? .overview {
-            case .overview: OverviewView(snapshot: snapshot)
-            case .holdings: HoldingsView(snapshot: snapshot)
-            case .performance: PerformanceView(snapshot: snapshot)
-            case .history: HistoryManagementView()
-            case .records: RecordsView(snapshot: snapshot)
+            case .overview: OverviewView(snapshot: snapshot, inspect: inspect)
+            case .holdings: HoldingsView(snapshot: snapshot, target: warningTarget).id(store.sourceRevision)
+            case .performance: PerformanceView(snapshot: snapshot, inspect: inspect)
+            case .history: HistoryManagementView(symbol: warningTarget?.symbol ?? "").id(store.sourceRevision)
+            case .records: RecordsView(snapshot: snapshot, target: warningTarget).id(store.sourceRevision)
             case .accounts: AccountsView(snapshot: snapshot)
             case .assets: AssetsView(snapshot: snapshot)
             case .assistant: ChatView(snapshot: snapshot, history: store.chat).id(store.sourceRevision)

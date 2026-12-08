@@ -45,7 +45,7 @@ extension BoardStore {
 
     func scheduleHistory() {
         guard isLocal, historyAutomatic, let snapshot,
-              snapshot.records.contains(where: { $0.tradeType == "BUY" }) else { return }
+              snapshot.records.contains(where: { TradeKind(rawValue: $0.tradeType)?.addsShares == true }) else { return }
         if historyRunning { historyPending = true; return }
         updateHistory()
     }

@@ -2,6 +2,16 @@ import XCTest
 @testable import FinanceCore
 
 final class TradeInputTests: XCTestCase {
+    func testShareDividendOnlyTakesPositiveUnits() throws {
+        let bonus = try TradeInput(dividendShares: " 0.00000001 ")
+        XCTAssertEqual(bonus.quantity, Decimal(string: "0.00000001"))
+        XCTAssertEqual(bonus.price, 0)
+        XCTAssertNil(bonus.enteredAmount)
+        for input in ["", "-1", "0", "1.000000009", "1e-4", "100000000000000"] {
+            XCTAssertThrowsError(try TradeInput(dividendShares: input))
+        }
+    }
+
     func testEntryUsesOnlyTheTwoSelectedFields() throws {
         let direct = try TradeInput(basis: .priceQuantity, price: "3.1415", quantity: "0.0001", amount: "99")
         XCTAssertEqual(direct.amount, Decimal(string: "0.00031415"))

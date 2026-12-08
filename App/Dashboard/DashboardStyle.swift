@@ -99,35 +99,6 @@ struct BoardSearch: View {
     }
 }
 
-struct SnapshotWarnings: View {
-    let snapshot: PortfolioSnapshot
-    @State private var expanded = false
-
-    var body: some View {
-        if let first = snapshot.warnings.first {
-            DisclosureGroup(isExpanded: $expanded) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(snapshot.warnings.indices, id: \.self) { index in
-                        Text(snapshot.warnings[index]).textSelection(.enabled)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 6)
-            } label: {
-                Label {
-                    Text("账本同步时的提示 · " + first).lineLimit(1)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                }
-            }
-            .font(.callout)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
-        }
-    }
-}
-
 struct BoardMetric: View {
     let title: String
     let value: String

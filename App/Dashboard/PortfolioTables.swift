@@ -86,6 +86,12 @@ struct HoldingsView: View {
     @State private var selection: Holding.ID?
     @State private var order: Order = .value
 
+    init(snapshot: PortfolioSnapshot, target: WarningTarget?) {
+        self.snapshot = snapshot
+        _query = State(initialValue: target?.symbol ?? "")
+        _account = State(initialValue: target?.accountID)
+    }
+
     private var rows: [Holding] {
         snapshot.holdings.filter {
             (account == nil || account == $0.accountID) && matches(query, symbol: $0.symbol, name: $0.name)
@@ -166,33 +172,21 @@ struct HoldingsView: View {
     }
 }
 
-private enum TradeKind: String, CaseIterable {
-    case all = "", buy = "BUY", sell = "SELL", dividend = "DIVIDEND"
-
-    var title: String {
-        switch self {
-        case .all: "全部类型"
-        case .buy: "买入"
-        case .sell: "卖出"
-        case .dividend: "分红"
-        }
-    }
-}
-
 struct RecordsView: View {
     @EnvironmentObject private var store: BoardStore
     let snapshot: PortfolioSnapshot
     @State private var account: String?
     @State private var query = ""
-    @State private var kind: TradeKind = .all
+    @State private var kind: TradeKind?
     @State private var newestFirst = true
     @State private var selection = Set<String>()
     @State private var preview: LedgerDeletion?
-    @State private var blocked: Blockage?
+    @State private var deletionError: String?
 
-    private struct Blockage {
-        let reason: String
-        let cycle: LedgerDeletion?
+    init(snapshot: PortfolioSnapshot, target: WarningTarget?) {
+        self.snapshot = snapshot
+        _query = State(initialValue: target?.symbol ?? "")
+        _account = State(initialValue: target?.accountID)
     }
 
     private func review(_ ids: Set<String>) {
@@ -200,18 +194,14 @@ struct RecordsView: View {
         do {
             preview = try snapshot.deletion(recordIDs: ids)
         } catch {
-            var cycle: LedgerDeletion?
-            if ids.count == 1, let row = snapshot.records.first(where: { ids.contains($0.id) }) {
-                cycle = snapshot.closedTrades(containing: row)
-            }
-            blocked = Blockage(reason: error.localizedDescription, cycle: cycle)
+            deletionError = error.localizedDescription
         }
     }
 
     private var rows: [LedgerEntry] {
         snapshot.records.filter {
             (account == nil || account == $0.accountID)
-                && (kind == .all || kind.rawValue == $0.tradeType)
+                && (kind == nil || kind?.rawValue == $0.tradeType)
                 && matches(query, symbol: $0.symbol, name: $0.name)
         }.sorted { newestFirst ? $0.date > $1.date : $0.date < $1.date }
     }
@@ -225,7 +215,8 @@ struct RecordsView: View {
             HStack(spacing: 12) {
                 AccountPicker(accounts: snapshot.accounts, account: $account)
                 Picker("交易类型", selection: $kind) {
-                    ForEach(TradeKind.allCases, id: \.self) { kind in Text(kind.title).tag(kind) }
+                    Text("全部类型").tag(TradeKind?.none)
+                    ForEach(TradeKind.allCases, id: \.self) { type in Text(type.title).tag(Optional(type)) }
                 }.labelsHidden().frame(width: 100)
                 Button {
                     newestFirst.toggle()
@@ -249,15 +240,17 @@ struct RecordsView: View {
                     .width(min: 75, ideal: 110)
                 TableColumn("类型") { item in
                     Text(TradeKind(rawValue: item.tradeType)?.title ?? item.tradeType)
-                }.width(min: 53, ideal: 58)
+                }.width(min: 64, ideal: 76)
                 TableColumn("数量") { item in
                     Text(BoardStyle.number(item.quantity, minDigits: 0, maxDigits: 8)).monospacedDigit()
                 }.width(min: 75, ideal: 105)
                 TableColumn("单价 · 原币") { item in
-                    Text(BoardStyle.number(item.price, maxDigits: 8) + " " + item.currency).monospacedDigit()
+                    Text(item.tradeType == TradeKind.shareDividend.rawValue ? "—" :
+                         BoardStyle.number(item.price, maxDigits: 8) + " " + item.currency).monospacedDigit()
                 }.width(min: 112, ideal: 138)
                 TableColumn("金额 · 原币") { item in
-                    let amount = BoardStyle.number(item.price * item.quantity, maxDigits: 12)
+                    let amount = item.tradeType == TradeKind.shareDividend.rawValue ? "—" :
+                        BoardStyle.number(item.price * item.quantity, maxDigits: 12)
                     Text(amount).monospacedDigit().help(amount)
                 }.width(min: 85, ideal: 110)
                 TableColumn("操作") { item in
@@ -271,7 +264,7 @@ struct RecordsView: View {
                 }.width(min: 56, ideal: 64)
             }
             .onChange(of: visibleIDs) { selection.formIntersection(visibleIDs) }
-            .onChange(of: store.sourceRevision) { selection.removeAll(); preview = nil; blocked = nil }
+            .onChange(of: store.sourceRevision) { selection.removeAll(); preview = nil; deletionError = nil }
             .overlay {
                 if records.isEmpty {
                     ContentUnavailableView("没有符合条件的交易", systemImage: "tray")
@@ -281,9 +274,17 @@ struct RecordsView: View {
             HStack(spacing: 14) {
                 Text("共 \(records.count) 笔交易").monospacedDigit()
                 if localActions {
-                    Text("仅限已清仓资产。按住 ⌘ 可多选对应的买卖。")
+                    Text("按住 ⌘ 可多选，删除前会请你确认。")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
+                    if selected.count == 1, let row = records.first(where: { selected.contains($0.id) }),
+                       let cycle = snapshot.closedTrades(containing: row),
+                       cycle.records.allSatisfy({ visibleIDs.contains($0.id) }) {
+                        Button("选中本轮 \(cycle.records.count) 笔") {
+                            selection = Set(cycle.records.map(\.id))
+                        }
+                        .help("选中同一账户和资产从建仓到清仓的份额变动，保留现金分红")
+                    }
                     Button(selected.isEmpty ? "删除所选…" : "删除所选 \(selected.count) 笔…", role: .destructive) {
                         review(selected)
                     }.disabled(!store.canEdit || selected.isEmpty)
@@ -296,16 +297,12 @@ struct RecordsView: View {
         .sheet(item: $preview) { plan in
             LedgerDeletionSheet(plan: plan) { selection.removeAll() }
         }
-        .alert("无法直接删除所选交易", isPresented: Binding(
-            get: { blocked != nil }, set: { if !$0 { blocked = nil } }
-        ), presenting: blocked) { problem in
-            if let cycle = problem.cycle {
-                Button("查看本轮 \(cycle.records.count) 笔买卖…") { preview = cycle }
-            }
-            Button(problem.cycle == nil ? "好" : "取消", role: .cancel) {}
-        } message: { problem in
-            Text(problem.reason + (problem.cycle == nil ? "" :
-                "\n可查看同账户该资产从建仓到清仓的全部买卖，包含筛选外的记录。核对确认前不会删除。"))
+        .alert("无法核对所选交易", isPresented: Binding(
+            get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(deletionError ?? "")
         }
     }
 }
