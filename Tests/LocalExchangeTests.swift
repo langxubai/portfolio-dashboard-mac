@@ -21,7 +21,7 @@ final class LocalExchangeTests: XCTestCase {
         let sql = """
         SET client_encoding = 'UTF8';
         COPY public.transactions (id, account_id, asset_id, trade_type, price, quantity, trade_time, created_at) FROM stdin;
-        \(UUID().uuidString)\t\(account)\t\(asset)\tBUY\t10.1234\t5.0001\t\(stamp)\t\(stamp)
+        \(UUID().uuidString)\t\(account)\t\(asset)\tBUY\t10.1234\t5.00010009\t\(stamp)\t\(stamp)
         \\.
         INSERT INTO "public"."assets" ("id", "symbol", "name", "asset_type", "created_at", "currency")
         VALUES ('\(asset)', 'ETF', '指数', 'ETF', '\(stamp)', 'USD');
@@ -53,6 +53,7 @@ final class LocalExchangeTests: XCTestCase {
         XCTAssertTrue(records.allSatisfy { $0.rows.count == 1 })
         XCTAssertEqual(try source.rows("transactions").first?["trade_time"], "2026-01-02T12:34:56.123456+00:00")
         XCTAssertEqual(try source.alertRules().first?.project, "local")
+        XCTAssertEqual(try source.ledger().trades.first?.quantity, Decimal(string: "5.00010009"))
         XCTAssertEqual(try source.ledger().snapshot(at: .now).holdings.first?.fxToCNY, Decimal(string: "7.0000000001"))
         for sql in [true, false] {
             let url = root.appendingPathComponent(sql ? "saved.sql" : "csv")
@@ -77,6 +78,10 @@ final class LocalExchangeTests: XCTestCase {
         let database = try open()
         let batches = try fixture()
         let orphan = batches.filter { $0.table != "assets" }
+        let tooPrecise = TableBatch(table: "transactions",
+                                    columns: ["id", "account_id", "asset_id", "trade_type", "price", "quantity", "trade_time", "created_at"],
+                                    rows: [[UUID().uuidString, account, asset, "BUY", "1", "0.999999999", stamp, stamp]])
+        XCTAssertThrowsError(try database.preview(batches + [tooPrecise]))
         XCTAssertThrowsError(try database.preview(orphan))
         XCTAssertEqual(try database.rows("accounts").count, 0)
         for value in ["NaN", "5 dollars", "0.00001", "1e999", "2'"] {

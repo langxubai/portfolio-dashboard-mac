@@ -11,16 +11,36 @@ final class TradeInputTests: XCTestCase {
         XCTAssertEqual(price.amount, Decimal(string: "9.9999"))
         XCTAssertEqual(price.enteredAmount, 10)
         let quantity = try TradeInput(basis: .priceAmount, price: "32", quantity: "", amount: "1")
-        XCTAssertEqual(quantity.quantity, Decimal(string: "0.0313"))
-        XCTAssertEqual(quantity.amount, Decimal(string: "1.0016"))
+        XCTAssertEqual(quantity.quantity, Decimal(string: "0.03125"))
+        XCTAssertEqual(quantity.amount, 1)
+        let shared = try TradeInput(basis: .priceAmount, price: "32", quantity: "", amount: "1", precision: .shared)
+        XCTAssertEqual(shared.quantity, Decimal(string: "0.0313"))
+        XCTAssertEqual(shared.amount, Decimal(string: "1.0016"))
     }
 
     func testMalformedAndUnrepresentableInputsFail() {
         for text in ["3.14元", "1,000", "0", "-1", "1.23456", "100000000000000", "1.1.1", "3e2", ""] {
             XCTAssertThrowsError(try TradeInput(basis: .priceQuantity, price: text, quantity: "1", amount: ""))
         }
-        XCTAssertThrowsError(try TradeInput(basis: .priceAmount, price: "40000", quantity: "", amount: "1"))
+        XCTAssertThrowsError(try TradeInput(basis: .priceAmount, price: "40000", quantity: "", amount: "1", precision: .shared))
+        XCTAssertThrowsError(try TradeInput(basis: .priceAmount, price: "400000000", quantity: "", amount: "1"))
         XCTAssertThrowsError(try TradeInput(basis: .quantityAmount, price: "", quantity: "0.0001", amount: "10000000000"))
+    }
+
+    func testEightDigitSharesAndExactProductInAllEntryModes() throws {
+        let units = "0.12345678", total = "0.012345678", price = "0.1"
+        for basis in TradeInput.Basis.allCases {
+            let input = try TradeInput(basis: basis, price: price, quantity: units, amount: total)
+            XCTAssertEqual(input.quantity, Decimal(string: units))
+            XCTAssertEqual(input.price, Decimal(string: price))
+            XCTAssertEqual(input.amount, Decimal(string: total))
+        }
+        let third = try TradeInput(basis: .priceAmount, price: "3", quantity: "", amount: "1")
+        XCTAssertEqual(third.quantity, Decimal(string: "0.33333333"))
+        let tiny = try TradeInput(basis: .quantityAmount, price: "", quantity: "0.00000001", amount: "0.000000000001")
+        XCTAssertEqual(tiny.price, Decimal(string: "0.0001"))
+        XCTAssertThrowsError(try TradeInput(basis: .priceQuantity, price: "1", quantity: "0.123456789", amount: ""))
+        XCTAssertThrowsError(try TradeInput(basis: .priceQuantity, price: "1", quantity: units, amount: "", precision: .shared))
     }
 
     func testClockFormatsAndMarketDay() throws {

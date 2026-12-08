@@ -6,6 +6,7 @@ struct LedgerDeletion: Identifiable {
     let id = UUID()
     let account: LedgerAccount?
     let records: [LedgerEntry]
+    let usedShareTolerance: Bool
     fileprivate let relatedAccounts: [LedgerAccount]
     fileprivate let relatedRecords: [LedgerEntry]
 
@@ -20,7 +21,7 @@ struct LedgerDeletion: Identifiable {
         } else {
             fresh = try current.deletion(recordIDs: Set(records.map(\.id)))
         }
-        guard fresh.account == account, fresh.records == records,
+        guard fresh.account == account, fresh.records == records, fresh.usedShareTolerance == usedShareTolerance,
               fresh.relatedAccounts == relatedAccounts, fresh.relatedRecords == relatedRecords else {
             throw Self.changed
         }
@@ -37,7 +38,8 @@ private struct PositionKey: Hashable {
     }
 
     /// Deletion must never use the display ledger's forgiving oversell clamp.
-    static func advance(_ amount: Decimal, by row: LedgerEntry, removing: Bool = false) throws -> Decimal {
+    static func advance(_ amount: Decimal, by row: LedgerEntry, precision: SharePrecision,
+                        removing: Bool = false) throws -> Decimal {
         if row.tradeType == "DIVIDEND" { return amount }
         guard row.tradeType == "BUY" || row.tradeType == "SELL",
               row.quantity.isFinite, row.quantity > 0, row.price.isFinite, row.price >= 0 else {
@@ -48,6 +50,7 @@ private struct PositionKey: Hashable {
         guard NSDecimalAdd(&result, &current, &delta, .plain) == .noError else {
             throw InvalidChange("无法精确核对 \(row.symbol) 的份额，已取消删除。")
         }
+        if row.tradeType == "SELL" { result = precision.normalized(result, beforeSale: amount) }
         guard result >= 0 else {
             throw InvalidChange(removing
                 ? "删除后 \(row.symbol) 会出现卖出超过持有数量的记录。请同时选择对应的买卖。"
@@ -92,14 +95,21 @@ extension PortfolioSnapshot {
             throw InvalidChange("「\(future.account)」的 \(future.symbol) 还有未来交易，暂时无法删除。")
         }
         let related = records.filter(relevant)
+        let policies = Dictionary(uniqueKeysWithValues: assets.map { ($0.id, SharePrecision(assetType: $0.assetType)) })
         let ids = Set(selected.map(\.id))
         var balances = [PositionKey: Decimal]()
+        var usedShareTolerance = false
+        func replay(_ row: LedgerEntry, removing: Bool) throws {
+            let key = PositionKey(row)
+            guard let policy = policies[row.assetID] else { throw LedgerDeletion.changed }
+            let before = balances[key, default: 0]
+            let after = try PositionKey.advance(before, by: row, precision: policy, removing: removing)
+            if row.tradeType == "SELL", after == 0, before != row.quantity { usedShareTolerance = true }
+            balances[key] = after
+        }
         // A zero market value (or no quote at all) says nothing about shares.
         // Reverse the actual ledger order, preserving its tie-breaks for equal times.
-        for row in related.reversed() {
-            let key = PositionKey(row)
-            balances[key] = try PositionKey.advance(balances[key, default: 0], by: row)
-        }
+        for row in related.reversed() { try replay(row, removing: false) }
         for row in related {
             let units = balances[PositionKey(row), default: 0]
             if units != 0 {
@@ -117,14 +127,13 @@ extension PortfolioSnapshot {
 
         balances.removeAll(keepingCapacity: true)
         for row in related.reversed() where !ids.contains(row.id) {
-            let key = PositionKey(row)
-            balances[key] = try PositionKey.advance(balances[key, default: 0], by: row, removing: true)
+            try replay(row, removing: true)
         }
         if let remaining = related.first(where: { balances[PositionKey($0), default: 0] != 0 }) {
             throw InvalidChange("删除后 \(remaining.symbol) 会重新出现持仓。请同时选择对应的买卖。")
         }
-        return LedgerDeletion(account: account, records: selected, relatedAccounts: relatedAccounts,
-                              relatedRecords: related)
+        return LedgerDeletion(account: account, records: selected, usedShareTolerance: usedShareTolerance,
+                              relatedAccounts: relatedAccounts, relatedRecords: related)
     }
 
     /// Offer a separate preview of the buys and sells from flat to flat.
@@ -132,10 +141,11 @@ extension PortfolioSnapshot {
     func closedTrades(containing row: LedgerEntry) -> LedgerDeletion? {
         guard ["BUY", "SELL"].contains(row.tradeType) else { return nil }
         let target = PositionKey(row)
+        let policy = SharePrecision(assetType: assets.first { $0.id == row.assetID }?.assetType)
         var ids = Set<String>()
         var units = Decimal.zero
         for entry in records.reversed() where PositionKey(entry) == target && entry.tradeType != "DIVIDEND" {
-            guard let next = try? PositionKey.advance(units, by: entry) else { return nil }
+            guard let next = try? PositionKey.advance(units, by: entry, precision: policy) else { return nil }
             units = next
             ids.insert(entry.id)
             if units == 0 {

@@ -39,8 +39,17 @@ struct TransactionSheet: View {
             && (basis == .priceQuantity || !amount.isEmpty)
     }
 
+    private var precision: TradePrecision { store.demo || store.isLocal ? .local : .shared }
+
     private func values() throws -> TradeInput {
-        try TradeInput(basis: basis, price: price, quantity: quantity, amount: amount)
+        try TradeInput(basis: basis, price: price, quantity: quantity, amount: amount, precision: precision)
+    }
+
+    private func closingNote(_ units: Decimal, at stamp: Date) -> String? {
+        guard kind == "SELL" else { return nil }
+        let sale = snapshot.saleAvailability(accountID: accountID, assetID: assetID, at: stamp)
+        guard sale.closesWithRemainder(units) else { return nil }
+        return "卖出后尾差 \(formatted(sale.balance - units)) 份，持仓按 0 计算，成交数量和金额保留。"
     }
 
     var body: some View {
@@ -99,6 +108,7 @@ struct TransactionSheet: View {
         } message: { trade in
             Text((account?.name ?? "") + " · " + operation + " " + (asset?.symbol ?? "")
                  + "\n" + equation(trade.price, trade.quantity)
+                 + (closingNote(trade.quantity, at: trade.tradeTime).map { "\n" + $0 } ?? "")
                  + "\n" + timestamp(trade.tradeTime) + " " + zoneID
                  + (store.isLocal ? "\n只在此 Mac 记账，不向券商下单。" : "\n仅记录交易，其他客户端同步后可见。"))
         }
@@ -178,8 +188,11 @@ struct TransactionSheet: View {
                 let limit = snapshot.availableToSell(accountID: accountID, assetID: assetID, at: stamp)
                 HStack {
                     Text("考虑后续流水，最多可卖 " + formatted(limit))
-                    if limit > 0 && basis != .priceAmount {
-                        Button("全部卖出") { quantity = NSDecimalNumber(decimal: limit).stringValue }
+                    if limit > 0 {
+                        Button("全部卖出") {
+                            if basis == .priceAmount { basis = .priceQuantity }
+                            quantity = NSDecimalNumber(decimal: limit).stringValue
+                        }
                             .buttonStyle(.link)
                     }
                 }.font(.callout).foregroundStyle(.secondary)
@@ -204,11 +217,15 @@ struct TransactionSheet: View {
                 Text(equation(input.price, input.quantity)).font(.headline).monospacedDigit()
                     .lineLimit(2).textSelection(.enabled)
                 if let entered = input.enteredAmount, entered != input.amount {
-                    Text("单价或数量已四舍五入至 4 位小数。请核对上方实际入账总额。")
+                    Text("已将\(basis == .priceAmount ? "数量" : "单价")四舍五入至 \(basis == .priceAmount ? precision.quantityDigits : 4) 位小数，请核对实际入账总额。")
                         .foregroundStyle(.orange).font(.callout)
                 }
+                if kind == "SELL", let stamp = try? TradeInput.instant(day: day, time: time, zone: zone),
+                   let note = closingNote(input.quantity, at: stamp) {
+                    Text(note).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
             } else {
-                Text("填写两项后预览入账总额，单价和数量最多保留 4 位小数。")
+                Text(precision.guidance)
                     .foregroundStyle(.secondary)
             }
         }
@@ -217,7 +234,7 @@ struct TransactionSheet: View {
     }
 
     private func formatted(_ value: Decimal) -> String {
-        BoardStyle.number(value, minDigits: 0, maxDigits: 8)
+        BoardStyle.number(value, minDigits: 0, maxDigits: precision.amountDigits)
     }
 
     private func equation(_ price: Decimal, _ quantity: Decimal) -> String {
@@ -250,7 +267,7 @@ struct TransactionSheet: View {
             let date = try TradeInput.instant(day: day, time: time, zone: zone)
             let trade = NewTrade(id: tradeID, accountID: accountID, assetID: assetID, tradeType: kind,
                                  tradeTime: date, quantity: value.quantity, price: value.price)
-            try LedgerChange.record(trade).validate(in: snapshot)
+            try LedgerChange.record(trade).validate(in: snapshot, precision: precision)
             if store.demo { save(trade) } else { confirmation = trade }
         } catch { errorText = error.localizedDescription }
     }

@@ -42,6 +42,10 @@ struct LedgerDeletionSheet: View {
             if plan.records.isEmpty {
                 Text("此账户没有交易记录。").foregroundStyle(.secondary)
             } else {
+                if plan.usedShareTolerance {
+                    Text("核对时已将不足 0.000001 份的卖出尾差按零计算。请确认实际持仓已清零。")
+                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 Text(includesHistory ? "同时删除该账户的全部 \(plan.records.count) 笔交易" :
                         "仅删除以下 \(plan.records.count) 笔交易，保留账户")
                     .font(.headline)

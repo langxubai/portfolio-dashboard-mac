@@ -127,22 +127,28 @@ struct LedgerData {
             }
             var lot = lots[key] ?? Lot()
             let delta: Decimal
+            let flowQuantity: Decimal
             if trade.tradeType == "BUY" {
                 delta = trade.quantity
+                flowQuantity = delta
                 lot.cost += delta * trade.price
             } else {
-                if trade.quantity > lot.quantity {
+                let remaining = SharePrecision(assetType: asset.assetType)
+                    .normalized(lot.quantity - trade.quantity, beforeSale: lot.quantity)
+                if remaining < 0 {
                     warnings.insert("发现超出持仓的卖出，按当时可用份额计算。")
                 }
                 guard lot.quantity > 0 else { continue }
-                delta = -min(lot.quantity, trade.quantity)
-                lot.cost = lot.quantity + delta == 0 ? 0 : lot.cost * (lot.quantity + delta) / lot.quantity
+                delta = max(0, remaining) - lot.quantity
+                flowQuantity = remaining < 0 ? -lot.quantity : -trade.quantity
+                lot.cost = remaining <= 0 ? 0 : lot.cost * remaining / lot.quantity
             }
             lot.quantity += delta
             lots[key] = lot
             keys[key] = (accountID, name, asset)
             let day = HistoryDay.key(trade.tradeTime, asset: asset.market)
-            history.changes[day, default: []].append(.init(id: assetID, quantity: delta, price: trade.price))
+            history.changes[day, default: []].append(.init(id: assetID, quantity: delta,
+                                                          cashFlow: flowQuantity * trade.price))
             history.fx[assetID] = exchange[asset.currency.uppercased()]
         }
 
@@ -187,7 +193,7 @@ struct LedgerData {
 private struct LedgerTimeline {
     struct Change {
         let id: String
-        let quantity, price: Decimal
+        let quantity, cashFlow: Decimal
     }
     var close: [String: [String: Decimal]] = [:]
     var changes: [String: [Change]] = [:]
@@ -210,7 +216,7 @@ private struct LedgerTimeline {
                 units[trade.id, default: 0] += trade.quantity
                 if units[trade.id] == 0 { units[trade.id] = nil }
                 guard let rate = fx[trade.id] else { complete = false; continue }
-                let flow = trade.quantity * trade.price * rate
+                let flow = trade.cashFlow * rate
                 if flow > 0 { buys += flow } else { sales -= flow }
             }
             if units.isEmpty && changes[day] == nil { continue }

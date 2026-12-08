@@ -129,7 +129,13 @@ private extension LocalTable {
                   map.allSatisfy({ $0.key.count == 10 && LedgerDates.parse($0.key) != nil && $0.value.isFinite })
             else { throw invalid }
         case "price", "quantity", "target_value", "current_price", "previous_close", "rate":
-            let precision = field == "rate" ? (14, 10) : ["current_price", "previous_close"].contains(field) ? (16, 8) : (14, 4)
+            let precision: (Int, Int)
+            switch field {
+            case "quantity": precision = (14, TradePrecision.local.quantityDigits)
+            case "rate": precision = (14, 10)
+            case "current_price", "previous_close": precision = (16, 8)
+            default: precision = (14, 4)
+            }
             guard value.range(of: #"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?$"#, options: .regularExpression) != nil,
                   var number = Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")), number.isFinite,
                   abs(number) < Decimal(sign: .plus, exponent: precision.0, significand: 1) else { throw invalid }

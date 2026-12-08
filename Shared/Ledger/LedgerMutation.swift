@@ -5,27 +5,54 @@ struct InvalidChange: LocalizedError {
     init(_ explanation: String) { errorDescription = explanation }
 }
 
+struct SaleAvailability {
+    let balance: Decimal
+    let limit: Decimal
+    let precision: SharePrecision
+
+    func closesWithRemainder(_ quantity: Decimal) -> Bool {
+        quantity > 0 && quantity != balance && limit == balance &&
+            precision.normalized(balance - quantity, beforeSale: balance) == 0
+    }
+}
+
 extension PortfolioSnapshot {
-    /// Same-time transactions already in the ledger precede the new one. A backdated
-    /// sale must leave every later balance nonnegative, even before a later repurchase.
     func availableToSell(accountID: String, assetID: String, at time: Date) -> Decimal {
+        saleAvailability(accountID: accountID, assetID: assetID, at: time).limit
+    }
+
+    func saleAvailability(accountID: String, assetID: String, at time: Date) -> SaleAvailability {
+        let precision = SharePrecision(assetType: assets.first { $0.id == assetID }?.assetType)
+        func matches(_ entry: LedgerEntry) -> Bool {
+            entry.accountID == accountID && entry.assetID == assetID && entry.quantity > 0 && entry.price >= 0
+        }
         var balance: Decimal = 0
-        var minimum: Decimal?
-        func replay(_ entry: LedgerEntry) {
-            guard entry.accountID == accountID, entry.assetID == assetID,
-                  entry.quantity > 0, entry.price >= 0 else { return }
-            if entry.date > time && minimum == nil { minimum = balance }
+        // Existing same-time entries precede this order. Records are stored newest first.
+        for entry in records.reversed() where entry.date <= time && matches(entry) {
             switch entry.tradeType {
             case "BUY": balance += entry.quantity
-            case "SELL": balance = max(0, balance - entry.quantity)
-            default: return
+            case "SELL": balance = max(0, precision.normalized(balance - entry.quantity, beforeSale: balance))
+            default: break
             }
-            if let limit = minimum { minimum = min(limit, balance) }
         }
-        // The UI keeps current records newest-first. Scheduled records are ascending.
-        records.reversed().forEach(replay)
-        scheduledRecords.forEach(replay)
-        return minimum ?? balance
+        // Work backwards to reserve shares for every subsequent sale. A small but
+        // necessary reserve must survive normalization after each earlier sale.
+        var required: Decimal = 0
+        func reserve(_ entry: LedgerEntry) {
+            guard matches(entry) else { return }
+            switch entry.tradeType {
+            case "BUY": required = max(0, required - entry.quantity)
+            case "SELL":
+                // The later sale may have more shares than its bare minimum.
+                // Even two tiny sales need a nonzero reserve after the first.
+                required = precision.requiredReserve(required) + entry.quantity
+            default: break
+            }
+        }
+        scheduledRecords.reversed().forEach(reserve)
+        records.prefix { $0.date > time }.forEach(reserve)
+        let minimum = balance < SharePrecision.threshold ? required : precision.requiredReserve(required)
+        return SaleAvailability(balance: balance, limit: max(0, balance - minimum), precision: precision)
     }
 }
 
@@ -60,7 +87,7 @@ extension LedgerAsset {
 }
 
 extension LedgerChange {
-    func validate(in snapshot: PortfolioSnapshot, now: Date = Date()) throws {
+    func validate(in snapshot: PortfolioSnapshot, now: Date = Date(), precision: TradePrecision = .local) throws {
         func checkDetails(_ account: LedgerAccount) throws {
             let name = account.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty, name == account.name, name.unicodeScalars.count <= 255,
@@ -117,19 +144,19 @@ extension LedgerChange {
             guard trade.tradeTime <= now, trade.tradeTime.timeIntervalSinceReferenceDate.isFinite else {
                 throw InvalidChange("交易时间不能晚于当前时间。")
             }
-            for number in [trade.price, trade.quantity] {
+            for (number, digits) in [(trade.price, 4), (trade.quantity, precision.quantityDigits)] {
                 var value = number
                 var rounded = Decimal()
-                NSDecimalRound(&rounded, &value, 4, .plain)
+                NSDecimalRound(&rounded, &value, digits, .plain)
                 guard !value.isNaN, value > 0, value < 100_000_000_000_000, rounded == value else {
-                    throw InvalidChange("单价和数量须大于零，最多 14 位整数、4 位小数。")
+                    throw InvalidChange("单价和数量须为正，整数最多 14 位。" + precision.guidance)
                 }
             }
             if trade.tradeType == "SELL" {
-                let limit = snapshot.availableToSell(accountID: trade.accountID, assetID: trade.assetID,
+                let sale = snapshot.saleAvailability(accountID: trade.accountID, assetID: trade.assetID,
                                                      at: trade.tradeTime)
-                guard trade.quantity <= limit else {
-                    throw InvalidChange("按交易时间和后续流水计算，最多可卖 \(limit) 份。")
+                guard trade.quantity <= sale.limit || sale.closesWithRemainder(trade.quantity) else {
+                    throw InvalidChange("按交易时间和后续流水计算，最多可卖 \(sale.limit) 份。")
                 }
             }
         }

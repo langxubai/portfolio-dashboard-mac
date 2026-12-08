@@ -1,5 +1,15 @@
 import Foundation
 
+enum TradePrecision {
+    case local, shared
+
+    var quantityDigits: Int { self == .local ? 8 : 4 }
+    var amountDigits: Int { 4 + quantityDigits }
+    var guidance: String {
+        "单价最多 4 位小数，数量最多 \(quantityDigits) 位，总额最多 \(amountDigits) 位。"
+    }
+}
+
 /// The ledger stores only unit price and quantity. Show their actual product after rounding.
 struct TradeInput {
     enum Basis: String, CaseIterable {
@@ -9,11 +19,11 @@ struct TradeInput {
     }
 
     enum InputError: LocalizedError {
-        case number, precision, range, time, ambiguous
+        case number, precision(TradePrecision), range, time, ambiguous
         var errorDescription: String? {
             switch self {
             case .number: "请输入大于零的数字，小数点请用英文句点。"
-            case .precision: "单价和数量最多保留 4 位小数，总额最多 8 位。"
+            case .precision(let policy): policy.guidance
             case .range: "单价或数量超出可记录范围，请检查输入和单位。"
             case .time: "请输入该时区有效的时间，例如 15:14、1514 或 151430。"
             case .ambiguous: "夏令时切换让这个时刻出现两次，请换算为 UTC 后录入。"
@@ -26,40 +36,42 @@ struct TradeInput {
     let enteredAmount: Decimal?
     var amount: Decimal { price * quantity }
 
-    init(basis: Basis, price: String, quantity: String, amount: String) throws {
-        func parse(_ text: String, total: Bool = false) throws -> Decimal {
+    init(basis: Basis, price: String, quantity: String, amount: String, precision: TradePrecision = .local) throws {
+        func parse(_ text: String, digits: Int = 4, total: Bool = false) throws -> Decimal {
             let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let parts = cleaned.split(separator: ".", omittingEmptySubsequences: false)
             guard (1...2).contains(parts.count),
                   cleaned.utf8.allSatisfy({ $0 == 46 || (48...57).contains($0) }),
                   let value = Decimal(string: cleaned, locale: Locale(identifier: "en_US_POSIX")),
                   value > 0 else { throw InputError.number }
-            guard parts.count < 2 || parts[1].count <= (total ? 8 : 4) else { throw InputError.precision }
-            guard parts[0].count <= (total ? 28 : 14) else { throw InputError.range }
+            guard parts.count < 2 || parts[1].count <= (total ? precision.amountDigits : digits) else {
+                throw InputError.precision(precision)
+            }
+            guard parts[0].count <= (total ? 28 : 14), parts.joined().count <= 38 else { throw InputError.range }
             return value
         }
 
-        func rounded(_ value: Decimal) -> Decimal {
+        func rounded(_ value: Decimal, digits: Int = 4) -> Decimal {
             var input = value, output: Decimal = 0
-            NSDecimalRound(&output, &input, 4, .plain)
+            NSDecimalRound(&output, &input, digits, .plain)
             return output
         }
 
         switch basis {
         case .priceQuantity:
             self.price = try parse(price)
-            self.quantity = try parse(quantity)
+            self.quantity = try parse(quantity, digits: precision.quantityDigits)
             enteredAmount = nil
         case .quantityAmount:
             let total = try parse(amount, total: true)
             enteredAmount = total
-            self.quantity = try parse(quantity)
+            self.quantity = try parse(quantity, digits: precision.quantityDigits)
             self.price = rounded(total / self.quantity)
         case .priceAmount:
             let total = try parse(amount, total: true)
             enteredAmount = total
             self.price = try parse(price)
-            self.quantity = rounded(total / self.price)
+            self.quantity = rounded(total / self.price, digits: precision.quantityDigits)
         }
         let limit: Decimal = 100_000_000_000_000
         guard self.price > 0, self.price < limit, self.quantity > 0, self.quantity < limit else {

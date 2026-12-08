@@ -83,7 +83,7 @@ struct LedgerWriter {
             }
         default: break
         }
-        try change.validate(in: ledger.snapshot(at: Date()))
+        try change.validate(in: ledger.snapshot(at: Date()), precision: .shared)
         return true
     }
 

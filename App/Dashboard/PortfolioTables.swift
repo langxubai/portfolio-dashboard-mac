@@ -236,7 +236,8 @@ struct RecordsView: View {
                     Text(BoardStyle.number(item.price, maxDigits: 8) + " " + item.currency).monospacedDigit()
                 }.width(min: 112, ideal: 138)
                 TableColumn("金额 · 原币") { item in
-                    Text(BoardStyle.number(item.price * item.quantity, maxDigits: 4)).monospacedDigit()
+                    let amount = BoardStyle.number(item.price * item.quantity, maxDigits: 12)
+                    Text(amount).monospacedDigit().help(amount)
                 }.width(min: 85, ideal: 110)
                 TableColumn("操作") { item in
                     if localActions {

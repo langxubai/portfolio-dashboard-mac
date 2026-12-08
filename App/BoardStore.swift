@@ -160,7 +160,7 @@ final class BoardStore: ObservableObject {
 
     func save(_ change: LedgerChange) async throws {
         guard canEdit, let current = snapshot else { throw BoardError("请先等待同步完成或刷新账本。") }
-        try change.validate(in: current)
+        try change.validate(in: current, precision: demo || isLocal ? .local : .shared)
         busy = true
         saving = true
         error = nil

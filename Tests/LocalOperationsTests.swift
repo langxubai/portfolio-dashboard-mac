@@ -39,6 +39,23 @@ final class LocalOperationsTests: XCTestCase {
         XCTAssertNil(reopened.holdings.first?.price)
     }
 
+    func testRoundingAcrossInputModesSurvivesReopenAndDeletion() throws {
+        let (url, db) = try database()
+        let buy = try TradeInput(basis: .priceAmount, price: "3", quantity: "", amount: "1")
+        for i in 0..<3 { try db.save(trade("BUY", buy.quantity, after: Double(i))) }
+        let sale = try TradeInput(basis: .quantityAmount, price: "", quantity: "1", amount: "3")
+        try db.save(trade("SELL", sale.quantity, after: 3))
+        let reopened = try LocalDatabase(url: url)
+        let state = try reopened.ledger().snapshot(at: .now)
+        XCTAssertTrue(state.holdings.isEmpty)
+        XCTAssertEqual(state.records.map(\.quantity), [1, buy.quantity, buy.quantity, buy.quantity])
+        let plan = try state.deletion(accountID: account.id)
+        XCTAssertTrue(plan.usedShareTolerance)
+        try reopened.delete(plan)
+        XCTAssertTrue(try db.rows("transactions").isEmpty)
+        XCTAssertTrue(try db.rows("accounts").isEmpty)
+    }
+
     func testAccountCorrectionsConflictAndEmptyAccountRemoval() throws {
         let (_, db) = try database()
         var corrected = account
