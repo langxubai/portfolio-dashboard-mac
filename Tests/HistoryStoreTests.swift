@@ -32,6 +32,49 @@ final class HistoryStoreTests: XCTestCase {
         try XCTUnwrap(db.historyRows(at: date ?? friday, force: force).first { $0.id == fund.id })
     }
 
+    func testExtendedQuoteMovesValuationWithoutMakingOrReplacingADailyClose() throws {
+        let db = try setupDatabase()
+        try trade(db, on: "2025-01-10T16:00:00Z")
+        let latest = stamp("2025-01-10T22:45:00Z")
+        func cache(_ price: Decimal, _ date: Date, _ source: String) throws {
+            try db.cache(quotes: [fund.id: .init(price: price, date: date, source: source)],
+                         rates: ["USD": 7], at: friday)
+        }
+        try cache(115, latest, "Yahoo 盘后分钟")
+        let pending = try db.ledger()
+        XCTAssertTrue(try XCTUnwrap(pending.quotes.first).history.isEmpty)
+        let current = pending.snapshot(at: friday)
+        XCTAssertEqual(current.overview.valueCNY, 805)
+        XCTAssertEqual(current.overview.unrealizedCNY, 105)
+        XCTAssertEqual(try XCTUnwrap(current.overview.currentReturn), 0.15, accuracy: 1e-10)
+        XCTAssertFalse(try XCTUnwrap(current.holdings.first).stale)
+        try db.storeHistory(asset: fund, prices: ["2025-01-10": 107], source: "close", issue: nil, at: friday)
+        try cache(116, latest, "Yahoo 盘后分钟")
+        try cache(107, stamp("2025-01-10T21:00:00Z"), "腾讯行情")
+        try cache(999, friday.addingTimeInterval(60), "腾讯行情")
+        let reopened = try LocalDatabase(url: url).ledger()
+        XCTAssertEqual(reopened.quotes.first?.history, ["2025-01-10": 107])
+        let holding = try XCTUnwrap(reopened.snapshot(at: friday.addingTimeInterval(601)).holdings.first)
+        XCTAssertEqual(holding.price, 116)
+        XCTAssertEqual(holding.quoteDate, latest)
+        XCTAssertTrue(holding.stale)
+    }
+
+    func testListedFundKeepsMinutePrecisionAndIndependentNAVHistory() throws {
+        let db = try setupDatabase()
+        let etf = LedgerAsset(id: UUID().uuidString.lowercased(), symbol: "510300", name: "沪深 ETF",
+                              assetType: "FundCN", currency: "CNY")
+        try db.save(.createAsset(etf))
+        try trade(db, on: "2025-01-09T03:00:00Z", item: etf)
+        let at = stamp("2025-01-10T06:41:00Z")
+        try db.cache(quotes: [etf.id: .init(price: 4, date: at, source: "腾讯行情")], rates: [:], at: at)
+        let ledger = try db.ledger()
+        XCTAssertTrue(try XCTUnwrap(ledger.quotes.first).history.isEmpty)
+        XCTAssertEqual(try db.rows("market_asset_snapshots").first?["quote_kind"], "market")
+        let holding = try XCTUnwrap(ledger.snapshot(at: at).holdings.first)
+        XCTAssertEqual(HoldingQuoteTime(holding, timeZone: try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))).clock, "14:41")
+    }
+
     func testFirstDistributionStartsHistoryEvenWithoutAPurchase() throws {
         let db = try setupDatabase()
         for (kind, date, price) in [("REINVEST", "2025-01-08", 10), ("SHARE_DIVIDEND", "2025-01-07", 0)] {

@@ -74,7 +74,7 @@
 ### 3. 把副作用限制在本地账本
 
 - [调度](../App/HistoryController.swift) 在本地账本打开、导入完成、保存交易、刷新后及主窗口运行期间每小时检查。已有任务时合并后续自动请求。停止会取消尚未完成的下载并重读已保存结果。切换账本后旧任务不能把结果显示在新账本。退出主程序后只保留原有的提醒助手职责。
-- [行情写入](../Shared/Local/LocalOperations.swift) 将最新有效报价按行情所属日暂存为日价，已确认的收盘价不会被后到的盘中价覆盖。后续历史请求仍会复核暂存日价。行情日期、采集时刻和历史下载成功时间各自保留。
+- [行情写入](../Shared/Local/LocalOperations.swift) 将符合条件的最新报价按行情所属日暂存为日价。Yahoo 分钟报价及以 FundCN 保存的场内 ETF 交易价只用于当前估值，已确认的收盘价不会被后到的盘中价覆盖。后续历史请求仍会复核暂存日价。行情日期、采集时刻和历史下载成功时间各自保留。
 - [手工记录](../Shared/Local/ManualPrice.swift) 只允许操作本地 Custom 资产。下载计划、行情源、价格缓存和历史写入分别排除 Custom。即使导入的行情快照含同代码价格，[估值](../Shared/Ledger/LedgerData.swift) 也只读取对应资产编号的手工值。
 - 数据目录仍是 `~/Library/Application Support/Finance Board Mac/`。手工记录写入 `ledger.sqlite3` 的 `custom_asset_prices`，公开日价写入 `market_asset_snapshots.history`。可重建的 `history_coverage` 记录暂存日期、短期休市候选和已尝试范围。设置开关使用同目录的 `history-settings.json`。
 - 七表 CSV / SQL 仍包含两类真实价格，导出不含辅助索引和开关。恢复到空账本后会重新检查覆盖情况。整目录备份和恢复请参阅[本地账本](local-ledger.md)。旧版应用无法利用辅助索引，回退前请先退出主程序、停止监控并备份数据。

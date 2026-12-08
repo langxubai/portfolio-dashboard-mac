@@ -228,13 +228,15 @@ extension LocalDatabase {
             let fetched = Self.stamp(at)
             if !quotes.isEmpty {
                 let assets = try marketAssets()
-                var old: [String: Date] = [:]
-                for row in try query("SELECT asset_id,quote_as_of FROM market_asset_snapshots") {
-                    old[try row.field("asset_id")] = LedgerDates.parse(row["quote_as_of"])
+                var old: [String: MarketQuote] = [:]
+                for row in try query("SELECT asset_id,current_price,quote_as_of,source FROM market_asset_snapshots") {
+                    if let date = LedgerDates.parse(row["quote_as_of"]), let price = try? row.decimal("current_price") {
+                        old[try row.field("asset_id")] = MarketQuote(price: price, date: date, source: row["source"] ?? "")
+                    }
                 }
                 for (id, quote) in quotes {
                     guard let asset = assets[id], asset.assetType != "Custom",
-                          quote.date >= (old[id] ?? .distantPast), quote.date <= at,
+                          quote.canReplace(price: old[id]?.price, date: old[id]?.date, source: old[id]?.source, now: at),
                           let price = Self.marketNumber(quote.price, scale: 8) else { continue }
                     try execute("""
                         INSERT INTO market_asset_snapshots
@@ -247,8 +249,9 @@ extension LocalDatabase {
                           quote_fetched_at=excluded.quote_fetched_at, updated_at=excluded.updated_at,
                           quote_as_of=excluded.quote_as_of, quote_kind=excluded.quote_kind, quote_fallback_reason=NULL
                         """, [id, asset.symbol, quote.source, price, fetched, fetched, fetched, Self.stamp(quote.date),
-                              asset.assetType == "FundCN" ? "nav" : "market"])
-                    if let rounded = Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")) {
+                              MarketQuotes.isNAV(quote) ? "nav" : "market"])
+                    if quote.canSampleDay(for: asset),
+                       let rounded = Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")) {
                         try cacheSample(asset: asset, date: quote.date, price: rounded)
                     }
                 }

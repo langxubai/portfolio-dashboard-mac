@@ -287,40 +287,45 @@ final class BoardStore: ObservableObject {
 
     private func refreshQuotes(_ base: PortfolioSnapshot) async {
         var latest = base
-        let assets = Set(base.holdings.map(\.marketAsset).filter(MarketQuotes.supports))
-        async let quotesTask = MarketQuotes.fetch(Array(assets))
+        let assets = Set(base.holdings.map(\.marketAsset).filter { MarketQuotes.supports($0, includeIntraday: true) })
+        async let quotesTask = MarketQuotes.fetch(Array(assets), includeIntraday: true)
         let used = Set(base.records.map(\.assetID))
-        let currencies = isLocal ? Set(base.assets.filter { used.contains($0.id) }.map(\.currency)) : Set(base.holdings.map(\.currency))
+        // Closed positions can still have profit to translate into CNY.
+        let currencies = Set(base.assets.filter { used.contains($0.id) }.map { $0.currency.uppercased() })
         async let fxTask = ReferenceRates.fetch(for: currencies)
         let (quotes, fx) = await (quotesTask, fxTask)
+        let rates = fx?.rates.filter { $0.value.isFinite && $0.value > 0 }.mapValues { 1 / $0 } ?? [:]
+        var cached = false
         if isLocal {
-            let rates = fx?.rates.filter { $0.value > 0 }.mapValues { 1 / $0 } ?? [:]
             do {
                 try await Task.detached {
                     try LocalDatabase().cache(quotes: quotes, rates: rates, at: .now, rateAsOf: fx?.date)
                 }.value
                 latest = try await Self.localSnapshot()
+                cached = true
             } catch { self.error = "本轮行情未保存到本地账本。\(error.localizedDescription)" }
         }
+        // The database may already have a newer reference rate. Its time
+        // ordering wins. In shared mode the update is in memory only.
+        if !cached { latest.updateRates(rates) }
         var updated = Set<String>()
+        var advanced = Set<String>()
+        let prior = Dictionary(base.holdings.compactMap { row in row.quoteDate.map { (row.assetID, $0) } },
+                               uniquingKeysWith: max)
         var missingRates = Set<String>()
         for i in latest.holdings.indices {
             var item = latest.holdings[i]
-            if item.currency != "CNY" {
-                if let rate = fx?.rates[item.currency], rate > 0 {
-                    item.fxToCNY = 1 / rate
-                } else {
-                    missingRates.insert(item.currency)
-                }
-            }
-            if let quote = quotes[item.assetID], quote.date >= (item.quoteDate ?? .distantPast) {
+            if item.currency != "CNY", rates[item.currency] == nil { missingRates.insert(item.currency) }
+            if let quote = quotes[item.assetID],
+               quote.canReplace(price: item.price, date: item.quoteDate, source: item.source, now: .now) {
                 item.price = quote.price
                 item.source = quote.source
                 item.quoteDate = quote.date
                 item.quoteDay = nil
                 item.stale = !MarketQuotes.isFresh(quote)
                 updated.insert(item.assetID)
-            } else if assets.contains(item.marketAsset) {
+                if quote.date > (prior[item.assetID] ?? .distantPast) { advanced.insert(item.assetID) }
+            } else if assets.contains(item.marketAsset), quotes[item.assetID] == nil {
                 item.stale = true
             }
             latest.holdings[i] = item
@@ -334,7 +339,7 @@ final class BoardStore: ObservableObject {
         snapshot = latest
         let unavailable = assets.count - updated.count
         var info = isLocal ? "已刷新本地账本" : "已同步账本"
-        if !assets.isEmpty { info += " · 已获取 \(updated.count)/\(assets.count) 个标的报价" }
+        if !assets.isEmpty { info += " · 取得 \(updated.count)/\(assets.count) 项报价，\(advanced.count) 项行情时间更新" }
         if unavailable > 0 { info += " · 其余保留原行情状态" }
         if let fx { info += " · 参考汇率 \(fx.date)" }
         if !missingRates.isEmpty { info += " · 部分汇率沿用快照或缺失" }
@@ -345,11 +350,9 @@ final class BoardStore: ObservableObject {
 private extension PortfolioSnapshot {
     mutating func preserveQuotes(from saved: PortfolioSnapshot, includeRates: Bool = false) {
         let byID = Dictionary(saved.holdings.map { ($0.assetID, $0) }, uniquingKeysWith: { a, _ in a })
-        let rates = Dictionary(saved.holdings.compactMap { row in row.fxToCNY.map { (row.currency, $0) } },
-                               uniquingKeysWith: { a, _ in a })
+        if includeRates { updateRates(saved.ratesToCNY ?? [:]) }
         for index in holdings.indices {
             let row = holdings[index]
-            if includeRates, let rate = rates[row.currency] { holdings[index].fxToCNY = rate }
             guard let old = byID[row.assetID], old.currency == row.currency, old.symbol == row.symbol,
                   let oldDay = old.quoteDate, oldDay > (row.quoteDate ?? .distantPast) else { continue }
             holdings[index].price = old.price

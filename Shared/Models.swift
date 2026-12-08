@@ -17,6 +17,9 @@ struct PortfolioSnapshot: Codable {
     var scheduledRecords: [LedgerEntry] = []
     // Optional so snapshots written before 0.7.4 still decode with their text warnings.
     var warningDetails: [LedgerWarning]? = nil
+    // Optional for older transfers. No realized history is different from zero profit.
+    var realizedResults: [RealizedResult]? = nil
+    var ratesToCNY: [String: Decimal]? = nil
 }
 
 struct Holding: Identifiable, Codable {

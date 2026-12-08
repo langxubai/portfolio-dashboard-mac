@@ -2,7 +2,7 @@ import SwiftUI
 
 extension LedgerAsset {
     var supportsMacQuote: Bool {
-        MarketQuotes.supports(MarketAsset(id: id, symbol: symbol, assetType: assetType, currency: currency))
+        MarketQuotes.supports(historyInstrument, includeIntraday: true)
     }
 }
 

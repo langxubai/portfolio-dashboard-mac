@@ -9,6 +9,8 @@ enum MarketQuotes {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
         config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 12
         config.httpMaximumConnectionsPerHost = 4
@@ -21,13 +23,12 @@ enum MarketQuotes {
         guard quote.price.isFinite, quote.price > 0, quote.date <= now else { return false }
         let age = now.timeIntervalSince(quote.date)
         switch quote.source {
-        case "腾讯行情": return age <= 20 * 60  // Delayed US prices are common.
         case "Coinbase": return age <= 5 * 60
         case "东方财富净值":
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
             return calendar.isDate(quote.date, inSameDayAs: now)
-        default: return false
+        default: return isIntradaySource(quote.source) && age <= 20 * 60
         }
     }
 
@@ -59,10 +60,10 @@ enum MarketQuotes {
         return nil
     }
 
-    static func fetch(_ assets: [MarketAsset]) async -> [String: MarketQuote] {
+    static func fetch(_ assets: [MarketAsset], includeIntraday: Bool = false) async -> [String: MarketQuote] {
         var ids: [Instrument: Set<String>] = [:]
         for asset in assets {
-            if let key = instrument(asset) { ids[key, default: []].insert(asset.id) }
+            if let key = instrument(asset, includeIntraday: includeIntraday) { ids[key, default: []].insert(asset.id) }
         }
         var stocks: [String] = []
         var requests: [Request] = []
@@ -77,27 +78,49 @@ enum MarketQuotes {
             requests.insert(.stocks(Array(stocks[index...].prefix(50))), at: 0)
         }
 
-        // Bound in-flight requests even if the user has many fund holdings.
+        if includeIntraday {
+            // Keep batch and NAV requests first. Ask for the US extended
+            // session even when the primary source reports the regular close.
+            let ordered = stocks.sorted { ($0.hasPrefix("us") ? 0 : 1, $0) < ($1.hasPrefix("us") ? 0 : 1, $1) }
+            requests.append(contentsOf: ordered.map(Request.intraday))
+        }
+        guard !requests.isEmpty else { return [:] }
+        // Use at most four HTTP tasks. A stalled secondary source must not
+        // delay a manual refresh indefinitely or discard completed batches.
         var results: [String: MarketQuote] = [:]
-        await withTaskGroup(of: [Instrument: MarketQuote].self) { group in
+        await withTaskGroup(of: [Instrument: MarketQuote]?.self) { group in
             var queue = requests.dropFirst(4).makeIterator()
+            var remaining = requests.count
+            if includeIntraday {
+                group.addTask {
+                    try? await Task.sleep(for: .seconds(14))
+                    return nil
+                }
+            }
             for request in requests.prefix(4) {
                 group.addTask { await run(request) }
             }
             for await batch in group {
+                guard let batch, !Task.isCancelled else { break }
+                let received = Date()
                 for (key, quote) in batch {
-                    for id in ids[key] ?? [] { results[id] = quote }
+                    for id in ids[key] ?? [] {
+                        results[id] = includeIntraday ? preferred(results[id], quote, now: received) : quote
+                    }
                 }
-                if !Task.isCancelled, let next = queue.next() {
+                remaining -= 1
+                if remaining == 0 { break }
+                if let next = queue.next() {
                     group.addTask { await run(next) }
                 }
             }
+            group.cancelAll()
         }
         return results
     }
 
     private enum Request {
-        case stocks([String]), crypto(String), fund(String)
+        case stocks([String]), crypto(String), fund(String), intraday(String)
     }
 
     private static func run(_ job: Request) async -> [Instrument: MarketQuote] {
@@ -110,6 +133,13 @@ enum MarketQuotes {
                 )
                 guard let text = String(data: data, encoding: .init(rawValue: encoding)) else { return [:] }
                 return parseStocks(text, requested: Set(codes))
+            case .intraday(let code):
+                guard let ticker = yahooSymbol(code) else { return [:] }
+                let url = "https://query1.finance.yahoo.com/v8/finance/chart/\(ticker.symbol)?range=1d&interval=1m&includePrePost=true"
+                let data = try await download(url)
+                if let quote = parseIntraday(data, symbol: ticker.symbol, currency: ticker.currency) {
+                    return [.tencent(code): quote]
+                }
             case .crypto(let symbol):
                 let data = try await download("https://api.exchange.coinbase.com/products/\(symbol)/ticker")
                 if let quote = parseCrypto(data) { return [.coinbase(symbol): quote] }
@@ -130,7 +160,12 @@ enum MarketQuotes {
         guard let url = URL(string: address) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         if let referer { request.setValue(referer, forHTTPHeaderField: "Referer") }
-        let (data, response) = try await session.data(for: request)
+        if url.host == "query1.finance.yahoo.com" {
+            request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15",
+                             forHTTPHeaderField: "User-Agent")
+            request.timeoutInterval = 5
+        }
+        let (data, response) = try await session.data(for: request, delegate: RedirectBlocker())
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               http.url?.host == url.host, data.count < 2_000_000 else { throw URLError(.badServerResponse) }
         return data
@@ -162,7 +197,21 @@ enum MarketQuotes {
             guard requested.contains(code) else { continue }
             let parts = fields[1].dropLast().components(separatedBy: "~")
             let isUS = code.hasPrefix("us")
-            guard parts.count >= 36, parts[2].split(separator: ".").first == code.dropFirst(2),
+            guard parts.count >= 36 else { continue }
+            // Older regional payloads omit the currency field. Reject an
+            // explicit counter-currency mismatch whenever it is supplied.
+            if !isUS {
+                let hk = code.hasPrefix("hk")
+                let column = hk ? 75 : 82
+                if parts.indices.contains(column), parts[column].count == 3,
+                   parts[column].allSatisfy({ $0.isASCII && $0.isUppercase }),
+                   parts[column] != (hk ? "HKD" : "CNY") { continue }
+            }
+            let expected = code.dropFirst(2)
+            // A share class may contain a dot before the exchange suffix.
+            let symbol = parts[2]
+            let withoutMarket = symbol.lastIndex(of: ".").map { symbol[..<$0] }
+            guard symbol == expected || (isUS && withoutMarket == expected),
                   !isUS || parts[35] == "USD", let price = positive(parts[3]),
                   let timestamp = marketDate(parts[30], zone: isUS ? "America/New_York" : "Asia/Shanghai")
             else { continue }

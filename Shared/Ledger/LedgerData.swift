@@ -93,7 +93,8 @@ struct LedgerData {
                 issues.append(.init(kind: .cachedHistory, assetID: row.assetId,
                                     detail: "缓存中最新的行情日期为 \(latest)"))
             }
-            if let price = row.currentPrice, price >= 0, let date = LedgerDates.parse(row.quoteAsOf) {
+            if let price = row.currentPrice, price >= 0, let date = LedgerDates.parse(row.quoteAsOf),
+               MarketQuote(price: price, date: date, source: row.source).canSampleDay(for: item.market) {
                 // Date-only values already describe a trading day. A full
                 // timestamp needs to be interpreted in the exchange time zone.
                 let key = row.quoteAsOf?.count == 10 ? date.formatted(LedgerDates.day)
@@ -110,6 +111,7 @@ struct LedgerData {
         }
 
         var lots: [String: Lot] = [:]
+        var realized: [String: RealizedAsset] = [:]
         var records: [LedgerEntry] = []
         var scheduled: [LedgerEntry] = []
         var counts: [String: Int] = [:]
@@ -137,17 +139,35 @@ struct LedgerData {
                 continue
             }
             records.append(entry)
-            if trade.tradeType == TradeKind.dividend.rawValue { continue }
+            var lot = lots[key] ?? Lot()
+            let day = HistoryDay.key(trade.tradeTime, asset: asset.market)
+            if trade.tradeType == TradeKind.dividend.rawValue {
+                if trade.quantity.isFinite, trade.quantity > 0, trade.price.isFinite, trade.price > 0 {
+                    // For a cash payment, quantity is the number of eligible shares.
+                    let basis = lot.quantity > 0 ? lot.cost * trade.quantity / lot.quantity : 0
+                    realized[assetID, default: RealizedAsset()].dividend(
+                        trade.price * trade.quantity, basis: basis, day: day, accountID: accountID)
+                } else {
+                    issues.append(.init(kind: .invalidTrade, assetID: assetID, accountID: accountID,
+                                        detail: "\(LedgerWarning.tradeTime(trade.tradeTime)) · 现金分红份额或单价无效"))
+                }
+                continue
+            }
             guard let kind = TradeKind(rawValue: trade.tradeType),
                   kind.validPositionEntry(price: trade.price, quantity: trade.quantity) else {
                 issues.append(.init(kind: .invalidTrade, assetID: assetID, accountID: accountID,
                                     detail: "\(LedgerWarning.tradeTime(trade.tradeTime)) · \(trade.tradeType) · 数量 \(trade.quantity) · 单价 \(trade.price)"))
                 continue
             }
-            var lot = lots[key] ?? Lot()
             let delta: Decimal
             let flowQuantity: Decimal
             if kind.addsShares {
+                if kind == .reinvest {
+                    // The reinvestment quantity is new shares, not the dividend
+                    // entitlement. Measure the payout against the pre-buy position.
+                    realized[assetID, default: RealizedAsset()].dividend(
+                        trade.quantity * trade.price, basis: lot.cost, day: day, accountID: accountID)
+                }
                 delta = trade.quantity
                 // Both distributions are internal returns. Only an ordinary
                 // purchase adds external funds. Free shares carry zero price.
@@ -163,12 +183,14 @@ struct LedgerData {
                 guard lot.quantity > 0 else { continue }
                 delta = max(0, remaining) - lot.quantity
                 flowQuantity = remaining < 0 ? -lot.quantity : -trade.quantity
-                lot.cost = remaining <= 0 ? 0 : lot.cost * remaining / lot.quantity
+                let retainedCost = remaining <= 0 ? 0 : lot.cost * remaining / lot.quantity
+                realized[assetID, default: RealizedAsset()].sale(
+                    proceeds: -flowQuantity * trade.price, cost: lot.cost - retainedCost)
+                lot.cost = retainedCost
             }
             lot.quantity += delta
             lots[key] = lot
             keys[key] = (accountID, name, asset)
-            let day = HistoryDay.key(trade.tradeTime, asset: asset.market)
             history.changes[day, default: []].append(.init(id: assetID, quantity: delta,
                                                           cashFlow: flowQuantity * trade.price))
             history.fx[assetID] = exchange[asset.currency.uppercased()]
@@ -182,9 +204,20 @@ struct LedgerData {
             let custom = asset.assetType == "Custom"
             let date = custom ? manualPrice?.recordedAt : LedgerDates.parse(quote?.quoteAsOf)
             let price = custom ? manualPrice?.price : quote?.currentPrice.flatMap { $0 >= 0 ? $0 : nil }
-            let stale = price == nil || (!custom && (quote?.quoteStatus != "ok" ||
-                now.timeIntervalSince(quote?.quoteFetchedAt ?? .distantPast) > 900 ||
-                now.timeIntervalSince(date ?? .distantPast) > 5 * 86400))
+            let stale: Bool
+            if custom {
+                stale = price == nil
+            } else if let price, let date, let quote, quote.quoteStatus == "ok" {
+                let tick = MarketQuote(price: price, date: date, source: quote.source)
+                if MarketQuotes.isIntradaySource(quote.source) || MarketQuotes.isNAV(tick) {
+                    stale = !MarketQuotes.isFresh(tick, now: now)
+                } else {
+                    stale = date > now || now.timeIntervalSince(quote.quoteFetchedAt ?? .distantPast) > 900 ||
+                        now.timeIntervalSince(date) > 5 * 86400
+                }
+            } else {
+                stale = true
+            }
             if exchange[currency] == nil {
                 issues.append(.init(kind: .missingRate, assetID: asset.id, accountID: accountID,
                                     detail: "缺少 \(currency)/CNY 汇率"))
@@ -221,7 +254,9 @@ struct LedgerData {
         return PortfolioSnapshot(asOf: now, holdings: holdings, records: records.reversed(),
                                  performance: points, warnings: LedgerWarning.summaries(issues),
                                  accounts: accountList, assets: assetList, scheduledRecords: scheduled,
-                                 warningDetails: issues)
+                                 warningDetails: issues, realizedResults: assetList.compactMap {
+                                     realized[$0.id]?.result(currency: $0.currency.uppercased())
+                                 }, ratesToCNY: exchange)
     }
 }
 

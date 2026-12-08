@@ -17,7 +17,8 @@ struct HoldingQuoteTime {
         // Fund NAVs and backfilled manual prices use synthetic times internally.
         if let original = holding.quoteDay {
             day = original
-        } else if holding.assetType == "FundCN" || holding.assetType == "Custom" {
+        } else if holding.assetType == "Custom" ||
+                    (holding.assetType == "FundCN" && !MarketQuotes.isIntradaySource(holding.source ?? "")) {
             day = ManualPriceDay.key(date)
         } else {
             let style = Date.ISO8601FormatStyle(timeZone: timeZone)

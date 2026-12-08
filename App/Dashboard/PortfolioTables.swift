@@ -73,7 +73,7 @@ private struct QuoteTimeCell: View {
         }
         .monospacedDigit().lineLimit(1)
         .foregroundStyle(item.stale || item.price == nil || item.quoteDate == nil ? Color.orange : .secondary)
-        .help(time.detail + (item.stale && item.price != nil ? "\n行情可能已过期" : ""))
+        .help(time.detail + (item.source.map { "\n" + $0 } ?? "") + (item.stale && item.price != nil ? "\n行情可能已过期" : ""))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("行情时间 " + time.detail)
     }

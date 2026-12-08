@@ -1,158 +1,278 @@
 import SwiftUI
 import Charts
 
-private struct AllocationItem: Identifiable {
-    let title: String
-    let amount: Decimal
-    var id: String { title }
-}
-
-private enum Breakdown: String, CaseIterable {
-    case type = "类型", currency = "币种"
-
-    func items(_ holdings: [Holding]) -> [AllocationItem] {
-        var amounts: [String: Decimal] = [:]
-        for position in holdings {
-            guard let value = position.valueCNY, value > 0 else { continue }
-            let key = self == .type ? BoardStyle.assetName(position.assetType) : position.currency
-            amounts[key, default: 0] += value
-        }
-        var sorted: [AllocationItem] = amounts.map { AllocationItem(title: $0.key, amount: $0.value) }
-        sorted.sort { left, right in
-            if left.amount == right.amount { return left.title < right.title }
-            return left.amount > right.amount
-        }
-        if sorted.count <= 5 { return sorted }
-        let rest = sorted.dropFirst(4).reduce(Decimal(0)) { $0 + $1.amount }
-        return Array(sorted.prefix(4)) + [AllocationItem(title: "其他", amount: rest)]
-    }
-}
-
-private struct AllocationPanel: View {
-    let holdings: [Holding]
-    @State private var breakdown: Breakdown = .type
-
-    var body: some View {
-        let items = breakdown.items(holdings)
-        let total = items.reduce(Decimal(0)) { $0 + $1.amount }
-        BoardPanel {
-            HStack {
-                Text("资产分布").font(.headline)
-                Spacer()
-                Picker("按类别查看", selection: $breakdown) {
-                    ForEach(Breakdown.allCases, id: \.self) { item in
-                        Text(item.rawValue).tag(item)
-                    }
-                }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 110)
-            }
-            if items.isEmpty {
-                Text("尚无可计算占比的持仓").foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 132)
-            } else {
-                HStack(spacing: 20) {
-                    Chart(items.indices, id: \.self) { index in
-                        let amount = NSDecimalNumber(decimal: items[index].amount).doubleValue
-                        SectorMark(angle: .value("市值", amount), innerRadius: .ratio(0.72),
-                                   angularInset: items.count > 1 ? 1.3 : 0)
-                            .cornerRadius(3)
-                            .foregroundStyle(BoardStyle.palette[index])
-                            .accessibilityLabel(items[index].title)
-                    }
-                    .chartLegend(.hidden)
-                    .frame(minWidth: 96, idealWidth: 128, maxWidth: 148, minHeight: 125, maxHeight: 136)
-                    VStack(spacing: 10) {
-                        ForEach(items.indices, id: \.self) { index in
-                            let item = items[index]
-                            let fraction = NSDecimalNumber(decimal: item.amount / total).doubleValue
-                            HStack(spacing: 8) {
-                                Circle().fill(BoardStyle.palette[index]).frame(width: 8, height: 8)
-                                Text(item.title).lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(BoardStyle.percent(fraction)).monospacedDigit().fontWeight(.medium)
-                            }
-                            .help("¥" + BoardStyle.number(item.amount))
-                        }
-                    }.frame(minWidth: 140, maxWidth: .infinity)
-                }.frame(height: 132)
-            }
-        }
-    }
-}
-
-private struct LargestHoldings: View {
-    let holdings: [Holding]
-    let total: Decimal
-
-    var body: some View {
-        let rows = holdings.filter { ($0.valueCNY ?? 0) > 0 }
-            .sorted { ($0.valueCNY ?? 0) > ($1.valueCNY ?? 0) }.prefix(4)
-        BoardPanel {
-            HStack {
-                Text("主要持仓").font(.headline)
-                Spacer()
-                Text("按账户列示 · CNY").font(.caption).foregroundStyle(.secondary)
-            }.frame(height: 21)
-            VStack(alignment: .leading, spacing: 11) {
-                if rows.isEmpty {
-                    Text("尚无可估值的持仓").foregroundStyle(.secondary).frame(maxWidth: .infinity)
-                }
-                ForEach(rows) { row in
-                    HStack(spacing: 10) {
-                        Text(row.name.isEmpty ? row.symbol : row.name)
-                            .lineLimit(1).help("\(row.account) · \(row.symbol)")
-                        Spacer(minLength: 3)
-                        Text(BoardStyle.number(row.valueCNY)).monospacedDigit()
-                        if total > 0, let value = row.valueCNY {
-                            Text(BoardStyle.percent(NSDecimalNumber(decimal: value / total).doubleValue))
-                                .foregroundStyle(.secondary).monospacedDigit()
-                                .frame(width: 54, alignment: .trailing)
-                        }
-                    }
-                }
-            }.frame(height: 132)
-        }
-    }
-}
-
 struct OverviewView: View {
     let snapshot: PortfolioSnapshot
     let inspect: (WarningTarget) -> Void
 
     var body: some View {
+        let totals = snapshot.overview
         let valued = snapshot.holdings.filter { $0.valueCNY != nil }
-        let total = valued.compactMap(\.valueCNY).reduce(Decimal(0), +)
-        let pnl = valued.compactMap(\.pnlCNY).reduce(Decimal(0), +)
-        let stale = valued.filter(\.stale).count
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .lastTextBaseline, spacing: 32) {
-                    BoardMetric(title: "持仓市值 · CNY",
-                                value: BoardStyle.number(valued.isEmpty ? nil : total), prominent: true)
-                    BoardMetric(title: "未实现盈亏 · CNY", value: BoardStyle.signed(valued.isEmpty ? nil : pnl),
-                                color: BoardStyle.tone(pnl))
-                    Spacer(minLength: 0)
-                    VStack(alignment: .trailing, spacing: 6) {
-                        Text("已估值 \(valued.count) / \(snapshot.holdings.count) 笔持仓")
-                            .fontWeight(.medium)
-                        if stale > 0 {
-                            Text("\(stale) 笔使用旧行情").foregroundStyle(.orange)
-                        }
-                        Text("同步于 " + BoardStyle.time(snapshot.asOf)).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .fixedSize(horizontal: true, vertical: true)
-                }.padding(.horizontal, 4).padding(.vertical, 4)
+                OverviewMetrics(totals: totals, valued: valued.count, all: snapshot.holdings.count,
+                                stale: valued.filter(\.stale).count, asOf: snapshot.asOf)
                 SnapshotWarnings(snapshot: snapshot, inspect: inspect)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 16) {
+                        AllocationPanel(assets: totals.assets, holdings: valued).frame(minWidth: 366)
+                        ProfitPanel(assets: totals.assets).frame(minWidth: 366)
+                    }
+                    VStack(spacing: 16) {
+                        AllocationPanel(assets: totals.assets, holdings: valued)
+                        ProfitPanel(assets: totals.assets)
+                    }
+                }
                 HistoryPanel(points: snapshot.performance, compact: true)
-                HStack(alignment: .top, spacing: 16) {
-                    AllocationPanel(holdings: valued)
-                    LargestHoldings(holdings: valued, total: total)
-                }
-                if valued.count < snapshot.holdings.count {
-                    Text("市值、盈亏和占比仅涵盖有价格及折算汇率的持仓。")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
             }.padding(22)
         }
+    }
+}
+
+private struct OverviewMetrics: View {
+    let totals: PortfolioOverview
+    let valued: Int
+    let all: Int
+    let stale: Int
+    let asOf: Date
+    @State private var explaining = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 20) {
+                VStack(alignment: .leading, spacing: 5) {
+                    BoardMetric(title: "持仓市值 · CNY", value: BoardStyle.number(totals.valueCNY), prominent: true)
+                    HStack(spacing: 8) {
+                        Text("总盈亏").foregroundStyle(.secondary)
+                        Text(BoardStyle.signed(totals.totalProfitCNY))
+                            .monospacedDigit().fontWeight(.semibold)
+                            .foregroundStyle(BoardStyle.tone(totals.totalProfitCNY))
+                    }.font(.callout).lineLimit(1).minimumScaleFactor(0.75)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                profitMetric("未实现盈亏 · CNY", amount: totals.unrealizedCNY,
+                             label: "当前持仓收益率", rate: totals.currentReturn)
+                profitMetric(totals.missingRealizedFX.isEmpty ? "累计已实现盈亏 · CNY" : "已实现盈亏小计 · CNY",
+                             amount: totals.realizedCNY, label: "已实现收益率", rate: totals.realizedReturn)
+            }
+            HStack(spacing: 12) {
+                Text("已估值 \(valued) / \(all) 笔持仓")
+                if stale > 0 { Text("\(stale) 笔使用旧行情").foregroundStyle(.orange) }
+                Spacer(minLength: 0)
+                Text("同步于 " + BoardStyle.time(asOf)).monospacedDigit()
+                Button {
+                    explaining.toggle()
+                } label: {
+                    Label("计算说明", systemImage: "info.circle")
+                }.buttonStyle(.link)
+                    .popover(isPresented: $explaining) { explanation }
+            }
+            .font(.callout).foregroundStyle(.secondary)
+            if valued < all {
+                Text("市值、持仓收益率和两张分布图仅包含有价格及汇率的持仓。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if !totals.missingRealizedFX.isEmpty {
+                Text("缺少 \(totals.missingRealizedFX.joined(separator: "、")) 汇率，相关已实现盈亏未计入人民币金额。")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            if totals.unpricedReturnCount > 0 {
+                Text("\(totals.unpricedReturnCount) 笔收益缺少有效成本，未计入已实现收益率。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }.padding(.horizontal, 4).padding(.vertical, 4)
+    }
+
+    private func profitMetric(_ title: String, amount: Decimal?, label: String, rate: Double?) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            BoardMetric(title: title, value: BoardStyle.signed(amount), color: BoardStyle.tone(amount))
+            HStack(spacing: 8) {
+                Text(label).foregroundStyle(.secondary)
+                Text(rate.map { BoardStyle.percent($0, signed: true) } ?? "—")
+                    .monospacedDigit().fontWeight(.semibold)
+                    .foregroundStyle(BoardStyle.tone(rate.map { Decimal($0) }))
+            }.font(.callout).lineLimit(1).minimumScaleFactor(0.75)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var explanation: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("收益计算说明").font(.headline)
+            Text("总盈亏为累计已实现盈亏与当前未实现盈亏之和，缺价或缺汇率时留空。当前持仓收益率为可估值持仓的未实现盈亏合计除以对应持仓成本。金额按当前可用参考汇率折算成人民币。")
+            Text("已实现盈亏包括卖出损益和现金分红。份额分红摊薄均价，在卖出时体现。红利再投先计现金分红，分红率用再投金额除以再投前的持仓成本，再按成交价增加持仓成本。")
+            Text("已实现收益率按 \(totals.realizedAssetCount) 项成本可确定的资产等权平均。每项资产先按卖出成本加权计算各次卖出收益率，再加上历次每份分红除以当时平均每份成本的比率。")
+            Text("历史曲线按日计算，持仓指标使用最新可用报价。")
+                .foregroundStyle(.secondary)
+        }
+        .frame(width: 346, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(18)
+    }
+}
+
+private struct AllocationItem: Identifiable {
+    let id: String
+    let title: String
+    let amount: Decimal
+    var value: Double { NSDecimalNumber(decimal: amount).doubleValue }
+}
+
+private enum Breakdown: String, CaseIterable {
+    case asset = "资产", type = "类型", currency = "币种"
+
+    func items(assets: [AssetExposure], holdings: [Holding]) -> [AllocationItem] {
+        let items: [AllocationItem]
+        if self == .asset {
+            items = assets.filter { $0.valueCNY > 0 }.map {
+                AllocationItem(id: $0.id, title: $0.overviewTitle, amount: $0.valueCNY)
+            }
+        } else {
+            var amounts: [String: Decimal] = [:]
+            for position in holdings {
+                guard let value = position.valueCNY, value > 0 else { continue }
+                let key = self == .type ? BoardStyle.assetName(position.assetType) : position.currency
+                amounts[key, default: 0] += value
+            }
+            items = amounts.map { AllocationItem(id: $0.key, title: $0.key, amount: $0.value) }
+        }
+        return items.sorted {
+            if $0.amount == $1.amount { return ($0.title, $0.id) < ($1.title, $1.id) }
+            return $0.amount > $1.amount
+        }
+    }
+}
+
+private extension AssetExposure {
+    var overviewTitle: String { name.isEmpty || name == symbol ? symbol : symbol + " · " + name }
+}
+
+private struct AllocationPanel: View {
+    let assets: [AssetExposure]
+    let holdings: [Holding]
+    @State private var breakdown: Breakdown = .asset
+    @State private var highlighted: String?
+
+    var body: some View {
+        let items = breakdown.items(assets: assets, holdings: holdings)
+        let total = items.reduce(Decimal.zero) { $0 + $1.amount }
+        BoardPanel {
+            HStack {
+                Text("市值占比").font(.headline)
+                Spacer()
+                Picker("按类别查看", selection: $breakdown) {
+                    ForEach(Breakdown.allCases, id: \.self) { type in Text(type.rawValue).tag(type) }
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(width: 170)
+            }.frame(height: 22)
+            if items.isEmpty {
+                Text("尚无可计算占比的持仓").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 196)
+            } else {
+                HStack(spacing: 16) {
+                    Chart(items.indices, id: \.self) { index in
+                        let item = items[index]
+                        SectorMark(angle: .value("市值", item.value), innerRadius: .ratio(0),
+                                   angularInset: items.count <= 1 || items.count > 10 ? 0 : 0.45)
+                            .foregroundStyle(color(index))
+                            .opacity(highlighted == nil || highlighted == item.id ? 1 : 0.35)
+                            .accessibilityLabel(item.title)
+                            .accessibilityValue(share(item, total))
+                    }
+                    .chartLegend(.hidden)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(minWidth: 124, idealWidth: 164, maxWidth: 194)
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(items.indices, id: \.self) { index in
+                                let item = items[index]
+                                HStack(spacing: 7) {
+                                    Circle().fill(color(index)).frame(width: 8, height: 8)
+                                    Text(item.title).lineLimit(1)
+                                    Spacer(minLength: 2)
+                                    Text(share(item, total)).fixedSize().monospacedDigit()
+                                        .fontWeight(.medium)
+                                }
+                                .frame(height: 28).contentShape(Rectangle())
+                                .help(item.title + " · ¥" + BoardStyle.number(item.amount))
+                                .onHover { inside in
+                                    if inside { highlighted = item.id }
+                                    else if highlighted == item.id { highlighted = nil }
+                                }
+                            }
+                        }.padding(.trailing, 5)
+                    }.frame(minWidth: 145, maxWidth: .infinity)
+                }.frame(height: 196)
+            }
+        }
+        .onChange(of: breakdown) { highlighted = nil }
+        .onChange(of: items.map(\.id)) { highlighted = nil }
+    }
+
+    private func color(_ index: Int) -> Color {
+        if BoardStyle.palette.indices.contains(index) { return BoardStyle.palette[index] }
+        return Color(hue: (Double(index) * 0.618034).truncatingRemainder(dividingBy: 1),
+                     saturation: 0.56, brightness: 0.79)
+    }
+
+    private func share(_ item: AllocationItem, _ total: Decimal) -> String {
+        let fraction = NSDecimalNumber(decimal: item.amount / total).doubleValue
+        return fraction < 0.0005 ? "<0.1%" : BoardStyle.percent(fraction)
+    }
+}
+
+private struct ProfitPanel: View {
+    let assets: [AssetExposure]
+
+    var body: some View {
+        let rows = assets.sorted {
+            if $0.pnlCNY == $1.pnlCNY { return ($0.symbol, $0.id) < ($1.symbol, $1.id) }
+            return $0.pnlCNY > $1.pnlCNY
+        }
+        BoardPanel {
+            HStack {
+                Text("各资产未实现盈亏").font(.headline)
+                Spacer()
+                Text("\(rows.count) 项 · CNY").font(.callout).foregroundStyle(.secondary)
+            }.frame(height: 22)
+            if rows.isEmpty {
+                Text("尚无可估值的持仓").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 196)
+            } else {
+                let high = max(0, NSDecimalNumber(decimal: rows.first!.pnlCNY).doubleValue)
+                let low = min(0, NSDecimalNumber(decimal: rows.last!.pnlCNY).doubleValue)
+                let domain = low...(high == low ? 1 : high)
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { row in
+                            profitRow(row, domain: domain)
+                        }
+                    }.padding(.trailing, 5)
+                }.frame(height: 196)
+            }
+        }
+    }
+
+    // One common scale and zero line, with a fixed label column on each side.
+    // The full name and exact CNY amount remain available for very short bars.
+    private func profitRow(_ asset: AssetExposure, domain: ClosedRange<Double>) -> some View {
+        let value = NSDecimalNumber(decimal: asset.pnlCNY).doubleValue
+        let color = BoardStyle.tone(asset.pnlCNY)
+        let amount = BoardStyle.signed(asset.pnlCNY)
+        return HStack(spacing: 8) {
+            Text(asset.overviewTitle).lineLimit(1).frame(width: 95, alignment: .leading)
+            Chart {
+                RuleMark(x: .value("盈亏平衡", 0.0))
+                    .foregroundStyle(.secondary.opacity(0.45))
+                BarMark(xStart: .value("起点", 0.0), xEnd: .value("未实现盈亏", value),
+                        y: .value("资产", asset.id), height: .fixed(12))
+                    .foregroundStyle(color).cornerRadius(2)
+            }
+            .chartXScale(domain: domain)
+            .chartXAxis(.hidden).chartYAxis(.hidden)
+            .accessibilityHidden(true)
+            Text(amount).monospacedDigit().fontWeight(.medium)
+                .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(color)
+                .frame(width: 97, alignment: .trailing)
+        }
+        .frame(height: 28)
+        .help(asset.overviewTitle + " · " + amount + " CNY")
+        .accessibilityElement(children: .combine)
     }
 }
