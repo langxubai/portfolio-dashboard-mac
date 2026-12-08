@@ -83,6 +83,9 @@ final class LocalOperationsTests: XCTestCase {
         let snapshot = try db.ledger().snapshot(at: day.addingTimeInterval(15))
         XCTAssertEqual(snapshot.holdings.first?.price, 11)
         XCTAssertEqual(snapshot.holdings.first?.valueCNY, 55)
+        let displayed = HoldingQuoteTime(try XCTUnwrap(snapshot.holdings.first), timeZone: .gmt)
+        XCTAssertEqual(displayed.detail, ManualPriceDay.key(day.addingTimeInterval(10)))
+        XCTAssertNil(displayed.clock)
     }
 
     func testMarketAndRateCachePreservesImportedHistoryAndNewerObservations() throws {

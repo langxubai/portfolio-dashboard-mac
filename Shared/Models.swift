@@ -33,6 +33,8 @@ struct Holding: Identifiable, Codable {
     var source: String?
     var stale: Bool
     var accountID: String = ""
+    // A date-only quote has a trading day, not an instant at midnight UTC.
+    var quoteDay: String? = nil
     var valueCNY: Decimal? {
         guard let price, let fxToCNY else { return nil }
         return quantity * price * fxToCNY

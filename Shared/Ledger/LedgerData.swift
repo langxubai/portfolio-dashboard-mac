@@ -170,7 +170,8 @@ struct LedgerData {
                                     name: asset.name, assetType: asset.assetType, currency: currency,
                                     quantity: lot.quantity, averageCost: lot.cost / lot.quantity,
                                     price: price, fxToCNY: exchange[currency], quoteDate: date,
-                                    source: custom ? "manual" : quote?.source, stale: stale, accountID: accountID))
+                                    source: custom ? "manual" : quote?.source, stale: stale, accountID: accountID,
+                                    quoteDay: !custom && quote?.quoteAsOf?.count == 10 ? quote?.quoteAsOf : nil))
         }
         let points = history.series(through: now, warnings: &warnings)
         holdings.sort {

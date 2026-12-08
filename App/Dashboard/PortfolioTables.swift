@@ -55,11 +55,28 @@ private enum Order: String, CaseIterable {
     }
 }
 
-private func availability(_ holding: Holding) -> String {
-    if holding.price == nil { return "缺价" }
-    if holding.fxToCNY == nil { return "缺汇率" }
-    if holding.stale { return "旧行情" }
-    return holding.quoteDate == nil ? "日期未知" : "已估值"
+private struct QuoteTimeCell: View {
+    let item: Holding
+
+    var body: some View {
+        let time = HoldingQuoteTime(item)
+        ViewThatFits(in: .horizontal) {
+            if let clock = time.clock {
+                Text(time.day + " " + clock).fixedSize()
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(time.day)
+                    Text(clock).font(.caption)
+                }
+            } else {
+                Text(time.day)
+            }
+        }
+        .monospacedDigit().lineLimit(1)
+        .foregroundStyle(item.stale || item.price == nil || item.quoteDate == nil ? Color.orange : .secondary)
+        .help(time.detail + (item.stale && item.price != nil ? "\n行情可能已过期" : ""))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("行情时间 " + time.detail)
+    }
 }
 
 struct HoldingsView: View {
@@ -103,14 +120,18 @@ struct HoldingsView: View {
                         .monospacedDigit()
                 }.width(min: 94, ideal: 121)
                 TableColumn("市值 · CNY") { item in
-                    Text(BoardStyle.number(item.valueCNY)).monospacedDigit().fontWeight(.medium)
+                    if item.price != nil && item.fxToCNY == nil {
+                        Text("缺汇率").foregroundStyle(.orange)
+                    } else {
+                        Text(BoardStyle.number(item.valueCNY)).monospacedDigit().fontWeight(.medium)
+                    }
                 }.width(min: 90, ideal: 116)
                 TableColumn("浮盈亏 · CNY") { item in
                     Text(BoardStyle.signed(item.pnlCNY)).monospacedDigit().foregroundStyle(BoardStyle.tone(item.pnlCNY))
                 }.width(min: 90, ideal: 118)
-                TableColumn("估值") { item in
-                    Text(availability(item)).foregroundStyle(item.valueCNY == nil || item.stale ? Color.orange : .secondary)
-                }.width(min: 58, ideal: 72)
+                TableColumn("行情时间") { item in
+                    QuoteTimeCell(item: item)
+                }.width(min: 92, ideal: 138)
             }
             .overlay {
                 if holdings.isEmpty {
@@ -125,7 +146,7 @@ struct HoldingsView: View {
                         Text("均价  \(BoardStyle.number(item.averageCost, maxDigits: 8)) \(item.currency)")
                         Text("折算汇率  \(BoardStyle.number(item.fxToCNY, maxDigits: 7))")
                         Text("来源  \(item.source ?? "未记录")")
-                        Text("行情日期  \(item.quoteDate.map { BoardStyle.date($0) } ?? "未知")")
+                        Text("行情时间  \(HoldingQuoteTime(item).detail)")
                     }.font(.callout).foregroundStyle(.secondary)
                 }
                 .textSelection(.enabled).padding(.horizontal, 18).padding(.vertical, 12)

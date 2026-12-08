@@ -298,6 +298,7 @@ final class BoardStore: ObservableObject {
                 item.price = quote.price
                 item.source = quote.source
                 item.quoteDate = quote.date
+                item.quoteDay = nil
                 item.stale = !MarketQuotes.isFresh(quote)
                 updated.insert(item.assetID)
             } else if assets.contains(item.marketAsset) {
@@ -329,6 +330,7 @@ private extension PortfolioSnapshot {
                   let oldDay = old.quoteDate, oldDay > (row.quoteDate ?? .distantPast) else { continue }
             holdings[index].price = old.price
             holdings[index].quoteDate = oldDay
+            holdings[index].quoteDay = old.quoteDay
             holdings[index].source = old.source
             holdings[index].stale = old.stale
         }
