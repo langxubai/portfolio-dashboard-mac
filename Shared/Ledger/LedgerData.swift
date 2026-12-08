@@ -61,6 +61,9 @@ struct LedgerData {
     private struct Lot {
         var quantity: Decimal = 0
         var cost: Decimal = 0
+        // A paid top-up cannot establish a cost for the original free shares.
+        // This state belongs to one account's position until it closes.
+        var zeroOpening = false
     }
 
     func snapshot(at now: Date) -> PortfolioSnapshot {
@@ -146,7 +149,8 @@ struct LedgerData {
                     // For a cash payment, quantity is the number of eligible shares.
                     let basis = lot.quantity > 0 ? lot.cost * trade.quantity / lot.quantity : 0
                     realized[assetID, default: RealizedAsset()].dividend(
-                        trade.price * trade.quantity, basis: basis, day: day, accountID: accountID)
+                        trade.price * trade.quantity, basis: basis, day: day, accountID: accountID,
+                        zeroOpening: lot.zeroOpening)
                 } else {
                     issues.append(.init(kind: .invalidTrade, assetID: assetID, accountID: accountID,
                                         detail: "\(LedgerWarning.tradeTime(trade.tradeTime)) · 现金分红份额或单价无效"))
@@ -162,11 +166,17 @@ struct LedgerData {
             let delta: Decimal
             let flowQuantity: Decimal
             if kind.addsShares {
+                if lot.quantity == 0 {
+                    // A first share distribution can also mean the original
+                    // cost is missing. Never infer or rewrite the trade type.
+                    lot.zeroOpening = trade.price == 0
+                }
                 if kind == .reinvest {
                     // The reinvestment quantity is new shares, not the dividend
                     // entitlement. Measure the payout against the pre-buy position.
                     realized[assetID, default: RealizedAsset()].dividend(
-                        trade.quantity * trade.price, basis: lot.cost, day: day, accountID: accountID)
+                        trade.quantity * trade.price, basis: lot.cost, day: day, accountID: accountID,
+                        zeroOpening: lot.zeroOpening)
                 }
                 delta = trade.quantity
                 // Both distributions are internal returns. Only an ordinary
@@ -185,11 +195,12 @@ struct LedgerData {
                 flowQuantity = remaining < 0 ? -lot.quantity : -trade.quantity
                 let retainedCost = remaining <= 0 ? 0 : lot.cost * remaining / lot.quantity
                 realized[assetID, default: RealizedAsset()].sale(
-                    proceeds: -flowQuantity * trade.price, cost: lot.cost - retainedCost)
+                    proceeds: -flowQuantity * trade.price, cost: lot.cost - retainedCost,
+                    zeroOpening: lot.zeroOpening)
                 lot.cost = retainedCost
             }
             lot.quantity += delta
-            lots[key] = lot
+            lots[key] = lot.quantity > 0 ? lot : nil
             keys[key] = (accountID, name, asset)
             history.changes[day, default: []].append(.init(id: assetID, quantity: delta,
                                                           cashFlow: flowQuantity * trade.price))
@@ -255,7 +266,7 @@ struct LedgerData {
                                  performance: points, warnings: LedgerWarning.summaries(issues),
                                  accounts: accountList, assets: assetList, scheduledRecords: scheduled,
                                  warningDetails: issues, realizedResults: assetList.compactMap {
-                                     realized[$0.id]?.result(currency: $0.currency.uppercased())
+                                     realized[$0.id]?.result(assetID: $0.id, currency: $0.currency.uppercased())
                                  }, ratesToCNY: exchange)
     }
 }

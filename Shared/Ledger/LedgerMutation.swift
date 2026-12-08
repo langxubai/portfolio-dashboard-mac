@@ -114,23 +114,24 @@ extension LedgerChange {
             guard let kind = TradeKind(rawValue: trade.tradeType) else {
                 throw InvalidChange("请选择有效的交易类型。")
             }
-            if kind.dividendShares && precision == .shared {
-                throw InvalidChange("共享账本暂不支持份额分红或红利再投，请使用本地账本。")
+            if kind.localOnly && precision == .shared {
+                throw InvalidChange("共享账本暂不支持免费获赠、份额分红或红利再投，请使用本地账本。")
             }
-            if kind == .shareDividend && trade.price != 0 {
-                throw InvalidChange("份额分红仅记录到账数量。如有再投成交价，请选择红利再投。")
+            if kind.isQuantityOnly && trade.price != 0 {
+                throw InvalidChange("免费获赠和份额分红仅记录到账数量。如有再投成交价，请选择红利再投。")
             }
             guard trade.tradeTime <= now, trade.tradeTime.timeIntervalSinceReferenceDate.isFinite else {
                 throw InvalidChange("交易时间不能晚于当前时间。")
             }
             var fields = [(trade.quantity, precision.quantityDigits)]
-            if kind != .shareDividend { fields.append((trade.price, 4)) }
+            let zeroBuy = kind == .buy && trade.price == 0 && precision == .local
+            if !kind.isQuantityOnly && !zeroBuy { fields.append((trade.price, 4)) }
             for (number, digits) in fields {
                 var value = number
                 var rounded = Decimal()
                 NSDecimalRound(&rounded, &value, digits, .plain)
                 guard !value.isNaN, value > 0, value < 100_000_000_000_000, rounded == value else {
-                    if kind == .shareDividend { throw InvalidChange("到账份额须为正，最多 14 位整数、8 位小数。") }
+                    if kind.isQuantityOnly || zeroBuy { throw InvalidChange("到账份额须为正，最多 14 位整数、8 位小数。") }
                     throw InvalidChange("单价和数量须为正，整数最多 14 位。" + precision.guidance)
                 }
             }

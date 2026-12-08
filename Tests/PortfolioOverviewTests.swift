@@ -159,6 +159,102 @@ final class PortfolioOverviewTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(mixed.realizedReturn), -0.1, accuracy: 1e-10)
     }
 
+    func testZeroOpeningSurvivesPaidTopUpPartialSaleAndReinvestment() throws {
+        let trades = [trade(1, "BUY", 9, 0), trade(2, "BUY", 1, 20), trade(3, "SELL", 4, 12),
+                      trade(4, "DIVIDEND", 6, 1), trade(5, "REINVEST", 2, 10)]
+        let open = snapshot(trades, prices: ["x": 10])
+        XCTAssertEqual(open.holdings.first?.quantity, 8)
+        XCTAssertEqual(open.holdings.first?.averageCost, 4)
+        XCTAssertEqual(open.overview.realizedCNY, 66)
+        XCTAssertEqual(open.overview.unrealizedCNY, 48)
+        XCTAssertNil(open.overview.realizedReturn)
+
+        let closed = snapshot(trades + [trade(6, "SELL", 8, 10)])
+        let row = try XCTUnwrap(closed.realizedResults?.first)
+        XCTAssertEqual(row.profit, 114)
+        XCTAssertEqual(closed.overview.totalProfitCNY, 114)
+        XCTAssertEqual(row.zeroOpeningCount, 4)
+        XCTAssertEqual(row.missingCostCount, 4)
+        XCTAssertNil(row.saleRate)
+        XCTAssertNil(row.dividendRate)
+        XCTAssertNil(row.rate)
+        XCTAssertEqual(closed.overview.realizedAssetCount, 0)
+    }
+
+    func testPaidCyclesBeforeAndAfterFreeOpeningKeepTheirOwnBases() throws {
+        let state = snapshot([
+            trade(1, "BUY", 2, 10), trade(2, "SELL", 2, 15),
+            trade(3, "BUY", 3, 0), trade(4, "BUY", 1, 20), trade(5, "SELL", 4, 10),
+            trade(6, "BUY", 3, 20), trade(7, "DIVIDEND", 3, 1), trade(8, "SELL", 3, 18)
+        ])
+        // All profit counts. Only the two paid cycles contribute (10 - 6) / (20 + 60) and 1 / 20.
+        let row = try XCTUnwrap(state.realizedResults?.first)
+        XCTAssertEqual(row.profit, 27)
+        XCTAssertEqual(row.zeroOpeningCount, 1)
+        XCTAssertEqual(row.saleRate, Decimal(5) / 100)
+        XCTAssertEqual(row.dividendRate, Decimal(5) / 100)
+        XCTAssertEqual(row.rate, Decimal(1) / 10)
+        XCTAssertEqual(state.overview.realizedAssetCount, 1)
+    }
+
+    func testFreeOpeningCannotContaminateAnotherAccountOrAsset() throws {
+        let result = snapshot([
+            trade(1, "BUY", 4, 0), trade(2, "BUY", 1, 5),
+            trade(3, "BUY", 2, 20, account: "b"), trade(4, "BUY", 1, 10, asset: "z"),
+            trade(5, "DIVIDEND", 5, 1), trade(6, "DIVIDEND", 2, 1, account: "b"),
+            trade(7, "SELL", 2, 22, account: "b"), trade(8, "SELL", 1, 9, asset: "z"),
+            trade(9, "SELL", 5, 4)
+        ]).overview
+        XCTAssertEqual(result.realizedCNY, 25)
+        XCTAssertEqual(result.unpricedReturnCount, 2)
+        XCTAssertEqual(result.realizedAssetCount, 2)
+        XCTAssertEqual(try XCTUnwrap(result.realizedReturn), (0.15 - 0.10) / 2, accuracy: 1e-10)
+    }
+
+    func testDustCloseResetsFreeOpeningAndOnlyValidAssetVotes() throws {
+        let nearOne = Decimal(99_999_999) / 100_000_000
+        let result = snapshot([
+            trade(1, "BUY", 1, 0), trade(2, "SELL", nearOne, 10),
+            trade(3, "BUY", 5, 10), trade(4, "SELL", 5, 12),
+            trade(5, "BUY", 9, 0, asset: "z"), trade(6, "BUY", 1, 10, asset: "z"),
+            trade(7, "SELL", 10, 10, asset: "z")
+        ]).overview
+        XCTAssertEqual(result.realizedCNY, nearOne * 10 + 100)
+        XCTAssertEqual(result.realizedAssetCount, 1)
+        XCTAssertEqual(result.unpricedReturnCount, 2)
+        XCTAssertEqual(try XCTUnwrap(result.realizedReturn), 0.2, accuracy: 1e-10)
+    }
+
+    func testPositiveOpeningAndLaterFreeSharesAreNotExcludedByReturnMagnitude() throws {
+        let tiny = Decimal(1) / 10_000
+        let state = snapshot([trade(1, "BUY", 1, tiny), trade(2, "SHARE_DIVIDEND", 1, 0),
+                              trade(3, "SELL", 2, 1)])
+        let row = try XCTUnwrap(state.realizedResults?.first)
+        XCTAssertEqual(row.missingCostCount, 0)
+        XCTAssertEqual(row.saleRate, 19_999)
+        XCTAssertEqual(state.overview.realizedAssetCount, 1)
+    }
+
+    func testZeroOpeningKeepsOriginalTypeAndDoesNotDependOnHowTheSharesWereLabeled() throws {
+        for kind in ["GIFT", "SHARE_DIVIDEND", "BUY"] {
+            let saved = snapshot([
+                trade(1, kind, 99, 0, asset: "z"), trade(2, "DIVIDEND", 99, 1, asset: "z"),
+                trade(3, "BUY", 1, 50, asset: "z"), trade(4, "SELL", 100, 60, asset: "z"),
+                trade(5, "BUY", 2, 10), trade(6, "SELL", 2, 11)
+            ])
+            let copy = try JSONDecoder().decode(PortfolioSnapshot.self, from: JSONEncoder().encode(saved))
+            XCTAssertEqual(copy.records.last?.tradeType, kind)
+            let details = copy.overview.realizedLines
+            XCTAssertEqual(details.map(\.id), ["z", "x"])
+            let first = try XCTUnwrap(details.first?.result)
+            XCTAssertEqual(first.zeroOpeningCount, 2)
+            XCTAssertEqual(first.profit, 6049)
+            XCTAssertNil(first.rate)
+            XCTAssertEqual(copy.overview.realizedAssetCount, 1)
+            XCTAssertEqual(try XCTUnwrap(copy.overview.realizedReturn), 0.1, accuracy: 1e-10)
+        }
+    }
+
     func testOversoldSharesAndFutureDividendsDoNotGenerateProceeds() throws {
         let result = snapshot([trade(1, "BUY", 3, 10), trade(2, "SELL", 5, 12),
                                trade(3, "SELL", 1, 15), trade(101, "DIVIDEND", 3, 10)]).overview

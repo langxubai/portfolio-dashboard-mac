@@ -75,9 +75,10 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(HoldingQuoteTime(holding, timeZone: try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))).clock, "14:41")
     }
 
-    func testFirstDistributionStartsHistoryEvenWithoutAPurchase() throws {
+    func testFirstGiftOrDistributionStartsHistoryEvenWithoutAPurchase() throws {
         let db = try setupDatabase()
-        for (kind, date, price) in [("REINVEST", "2025-01-08", 10), ("SHARE_DIVIDEND", "2025-01-07", 0)] {
+        for (kind, date, price) in [("REINVEST", "2025-01-08", 10), ("SHARE_DIVIDEND", "2025-01-07", 0),
+                                    ("GIFT", "2025-01-06", 0)] {
             try db.save(.record(.init(id: UUID().uuidString.lowercased(), accountID: account.id,
                                       assetID: fund.id, tradeType: kind, tradeTime: stamp(date + "T17:00:00Z"),
                                       quantity: 1, price: Decimal(price))))

@@ -89,7 +89,7 @@ final class ShareDividendTests: XCTestCase {
         var data = ledger()
         try data.apply(order(0, "BUY", 8), at: now)
         let before = data.snapshot(at: now)
-        for side in ["SHARE_DIVIDEND", "REINVEST"] {
+        for side in ["SHARE_DIVIDEND", "REINVEST", "GIFT"] {
             let price: Decimal = side == "REINVEST" ? 2 : 0
             let valid = order(1, side, 1, price: price)
             XCTAssertNoThrow(try valid.validate(in: before, now: now, precision: .local))
@@ -100,8 +100,14 @@ final class ShareDividendTests: XCTestCase {
             XCTAssertNoThrow(try order(1, side, Decimal(string: "0.12345678")!, price: price).validate(in: before, now: now))
         }
         XCTAssertThrowsError(try data.apply(order(1, "SHARE_DIVIDEND", 1, price: 1), at: now))
-        for side in ["BUY", "SELL", "DIVIDEND", "REINVEST"] {
+        XCTAssertThrowsError(try data.apply(order(1, "GIFT", 1, price: 1), at: now))
+        let freeBuy = order(1, "BUY", 1, price: 0)
+        XCTAssertThrowsError(try freeBuy.validate(in: before, now: now, precision: .shared))
+        XCTAssertNoThrow(try order(1, "BUY", 1, price: 2).validate(in: before, now: now, precision: .shared))
+        for side in ["SELL", "DIVIDEND", "REINVEST"] {
             XCTAssertThrowsError(try data.apply(order(1, side, 1, price: 0), at: now))
         }
+        try data.apply(freeBuy, at: now)
+        XCTAssertEqual(data.snapshot(at: now).records.first?.tradeType, "BUY")
     }
 }

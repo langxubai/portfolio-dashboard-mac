@@ -12,6 +12,9 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 16) {
                 OverviewMetrics(totals: totals, valued: valued.count, all: snapshot.holdings.count,
                                 stale: valued.filter(\.stale).count, asOf: snapshot.asOf)
+                if !totals.realizedLines.isEmpty {
+                    RealizedDetails(totals: totals, inspect: inspect)
+                }
                 SnapshotWarnings(snapshot: snapshot, inspect: inspect)
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 16) {
@@ -75,10 +78,6 @@ private struct OverviewMetrics: View {
                 Text("缺少 \(totals.missingRealizedFX.joined(separator: "、")) 汇率，相关已实现盈亏未计入人民币金额。")
                     .font(.callout).foregroundStyle(.orange)
             }
-            if totals.unpricedReturnCount > 0 {
-                Text("\(totals.unpricedReturnCount) 笔收益缺少有效成本，未计入已实现收益率。")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
         }.padding(.horizontal, 4).padding(.vertical, 4)
     }
 
@@ -100,10 +99,91 @@ private struct OverviewMetrics: View {
             Text("总盈亏为累计已实现盈亏与当前未实现盈亏之和，缺价或缺汇率时留空。当前持仓收益率为可估值持仓的未实现盈亏合计除以对应持仓成本。金额按当前可用参考汇率折算成人民币。")
             Text("已实现盈亏包括卖出损益和现金分红。份额分红摊薄均价，在卖出时体现。红利再投先计现金分红，分红率用再投金额除以再投前的持仓成本，再按成交价增加持仓成本。")
             Text("已实现收益率按 \(totals.realizedAssetCount) 项成本可确定的资产等权平均。每项资产先按卖出成本加权计算各次卖出收益率，再加上历次每份分红除以当时平均每份成本的比率。")
+            Text("按账户和资产分别判断。若从零持仓以 0 元建仓，直到清仓的卖出和分红只计金额，即使中途付费加仓也不计收益率。原有持仓的正常送股不受影响。")
             Text("历史曲线按日计算，持仓指标使用最新可用报价。")
                 .foregroundStyle(.secondary)
         }
         .frame(width: 346, alignment: .leading).fixedSize(horizontal: false, vertical: true).padding(18)
+    }
+}
+
+private struct RealizedDetails: View {
+    let totals: PortfolioOverview
+    let inspect: (WarningTarget) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            if expanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Text("资产 · 点击代码查看交易").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("已实现盈亏 · 原币").frame(width: 142, alignment: .trailing)
+                        ForEach(["卖出收益率", "分红收益率", "综合收益率"], id: \.self) { title in
+                            Text(title).frame(width: 94, alignment: .trailing)
+                        }
+                    }.foregroundStyle(.secondary)
+                    ForEach(totals.realizedLines) { line in
+                        Divider()
+                        assetRow(line)
+                    }
+                    Text("每项资产按综合收益率等权平均。破折号表示没有可计算的对应收益率，0% 仍参与平均。")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(.top, 10)
+            }
+        } label: {
+            HStack {
+                Text("已实现收益明细").fontWeight(.medium)
+                Text("\(totals.realizedAssetCount) / \(totals.realizedLines.count) 项资产计入平均")
+                    .foregroundStyle(.secondary)
+                if totals.unpricedReturnCount > 0 {
+                    Text("· \(totals.unpricedReturnCount) 笔只计金额").foregroundStyle(.orange)
+                }
+            }
+        }
+        .font(.callout).padding(.horizontal, 14).padding(.vertical, 10)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func assetRow(_ line: RealizedLine) -> some View {
+        let asset = line.asset
+        let result = line.result
+        let amount = (result.profit > 0 ? "+" : "") + BoardStyle.number(result.profit, maxDigits: 6)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Button {
+                    inspect(WarningTarget(page: .records, symbol: asset.symbol, accountID: nil))
+                } label: {
+                    Text(asset.symbol).fontWeight(.semibold).lineLimit(1)
+                }.buttonStyle(.link).help("查看 " + asset.name + " 的交易记录")
+                if asset.name != asset.symbol {
+                    Text(asset.name).foregroundStyle(.secondary).lineLimit(1).help(asset.name)
+                }
+                Spacer(minLength: 0)
+                Text(amount + " " + result.currency)
+                    .foregroundStyle(BoardStyle.tone(result.profit))
+                    .lineLimit(1).minimumScaleFactor(0.75).frame(width: 142, alignment: .trailing)
+                    .help("\(result.profit) " + result.currency)
+                rate(result.saleRate)
+                rate(result.dividendRate)
+                rate(result.rate).fontWeight(.semibold)
+            }.monospacedDigit()
+            if result.missingCostCount > 0 {
+                let zero = result.zeroOpeningCount ?? 0
+                let missing = result.missingCostCount - zero
+                let reasons = [zero > 0 ? "\(zero) 笔属于零成本建仓周期" : nil,
+                               missing > 0 ? "\(missing) 笔缺少有效成本" : nil].compactMap { $0 }
+                Text((result.rate == nil ? "未计入平均" : "部分计入") + " · " +
+                     reasons.joined(separator: "，") + "，只计金额。")
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func rate(_ value: Decimal?) -> some View {
+        Text(value.map { BoardStyle.percent(NSDecimalNumber(decimal: $0).doubleValue, signed: true) } ?? "—")
+            .foregroundStyle(BoardStyle.tone(value)).lineLimit(1).minimumScaleFactor(0.75)
+            .frame(width: 94, alignment: .trailing)
     }
 }
 

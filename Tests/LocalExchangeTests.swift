@@ -69,7 +69,7 @@ final class LocalExchangeTests: XCTestCase {
         XCTAssertEqual(try fixed.deletion(accountID: account).records.count, 4)
     }
 
-    func testDistributionImportValidationAndBackupRoundTrip() throws {
+    func testDistributionAndGiftImportValidationAndBackupRoundTrip() throws {
         let source = try open()
         let base = try fixture()
         func batch(_ type: String, _ price: String, _ quantity: String) -> TableBatch {
@@ -78,10 +78,14 @@ final class LocalExchangeTests: XCTestCase {
                        rows: [[UUID().uuidString, account, asset, quantity, type, price, stamp, stamp]])
         }
         for bad in [batch("SHARE_DIVIDEND", "1", "1"), batch("SHARE_DIVIDEND", "0", "0"),
+                    batch("GIFT", "1", "1"), batch("GIFT", "-1", "1"), batch("GIFT", "0", "0"),
+                    batch("GIFT", "0", "-1"), batch("GIFT", "0", "0.123456789"),
                     batch("REINVEST", "0", "1"), batch("REINVEST", "2", "-1")] {
             XCTAssertThrowsError(try source.preview(base + [bad]))
         }
         try source.commit(source.preview(base + [batch("SHARE_DIVIDEND", "0", "0.12345678"),
+                                                 batch("GIFT", "0", "0.00000001"),
+                                                 batch("BUY", "0", "1"),
                                                  batch("REINVEST", "5.1111", "0.1")]))
         let records = try source.export(all)
         for sql in [true, false] {
@@ -91,7 +95,11 @@ final class LocalExchangeTests: XCTestCase {
             let restored = try open(sql ? "sql-backup" : "csv-backup")
             try restored.commit(restored.preview(LedgerTransfer.parse(files)))
             XCTAssertEqual(try restored.export(all), records)
-            XCTAssertEqual(try restored.ledger().snapshot(at: .now).holdings.first?.quantity, Decimal(string: "5.22355687"))
+            let state = try restored.ledger().snapshot(at: .now)
+            XCTAssertEqual(state.holdings.first?.quantity, Decimal(string: "6.22355688"))
+            XCTAssertEqual(state.records.filter { $0.tradeType == "GIFT" }.count, 1)
+            XCTAssertEqual(state.records.first { $0.tradeType == "GIFT" }?.quantity, Decimal(string: "0.00000001"))
+            XCTAssertEqual(state.records.first { $0.tradeType == "BUY" && $0.price == 0 }?.quantity, 1)
         }
     }
 

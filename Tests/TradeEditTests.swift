@@ -86,6 +86,53 @@ final class TradeEditTests: XCTestCase {
         XCTAssertNoThrow(try result.deletion(accountID: account.id))
     }
 
+    func testShareDividendCanBeEditedBackToZeroPriceBuyOrExplicitGift() throws {
+        let (url, db) = try database()
+        let units = try XCTUnwrap(Decimal(string: "0.12345678"))
+        let id = UUID().uuidString.lowercased()
+        try db.save(.record(.init(id: id, accountID: account.id, assetID: asset.id,
+                                  tradeType: "SHARE_DIVIDEND", tradeTime: start, quantity: units, price: 0)))
+        let original = try row(db, id)
+        try db.save(edit(original, kind: "BUY", price: 0))
+        let reopened = try LocalDatabase(url: url)
+        let zeroBuy = try row(reopened, id)
+        XCTAssertEqual(zeroBuy.tradeType, "BUY")
+        XCTAssertEqual(zeroBuy.quantity, units)
+        XCTAssertEqual(zeroBuy.price, 0)
+        XCTAssertEqual(zeroBuy.date, original.date)
+        try reopened.save(edit(zeroBuy, kind: "SHARE_DIVIDEND"))
+        try reopened.save(edit(row(reopened, id), kind: "GIFT"))
+        let gift = try row(db, id)
+        XCTAssertEqual(gift.tradeType, TradeKind.gift.rawValue)
+        XCTAssertEqual(gift.quantity, units)
+        XCTAssertEqual(gift.price, 0)
+        XCTAssertEqual(try db.rows("transactions").count, 1)
+        try db.save(edit(gift, kind: "BUY", price: 11))
+        XCTAssertEqual(try db.ledger().snapshot(at: .now).holdings.first?.averageCost, 11)
+    }
+
+    func testGiftPersistsAsSalableSharesAndSupportsClosedCycleSelection() throws {
+        let (url, db) = try database()
+        let giftID = UUID().uuidString.lowercased()
+        let units = try XCTUnwrap(Decimal(string: "1.12345678"))
+        try db.save(.record(.init(id: giftID, accountID: account.id, assetID: asset.id, tradeType: "GIFT",
+                                  tradeTime: start, quantity: units, price: 0)))
+        let reopened = try LocalDatabase(url: url)
+        let open = try reopened.ledger().snapshot(at: .now)
+        XCTAssertEqual(open.holdings.first?.quantity, units)
+        XCTAssertEqual(open.holdings.first?.averageCost, 0)
+        XCTAssertEqual(open.availableToSell(accountID: account.id, assetID: asset.id, at: .now), units)
+        XCTAssertThrowsError(try open.deletion(accountID: account.id))
+        XCTAssertThrowsError(try add(reopened, "SELL", 2, at: 1))
+        let saleID = try add(reopened, "SELL", units, at: 1)
+        let closed = try db.ledger().snapshot(at: .now)
+        XCTAssertTrue(closed.holdings.isEmpty)
+        XCTAssertFalse(closed.warnings.contains(LedgerWarning.Kind.oversold.title))
+        let cycle = try XCTUnwrap(closed.closedTrades(containing: try row(db, giftID)))
+        XCTAssertEqual(Set(cycle.records.map(\.id)), [giftID, saleID])
+        XCTAssertNoThrow(try closed.deletion(accountID: account.id))
+    }
+
     func testEditWrongSideThenEnterCorrectTradeWithNewSaleLimit() throws {
         let (_, db) = try database()
         let first = try add(db, "BUY", 5, at: 0)
@@ -145,7 +192,9 @@ final class TradeEditTests: XCTestCase {
         let state = try db.ledger().snapshot(at: .now)
         XCTAssertThrowsError(try edit(old, price: 2).validate(in: state, precision: .shared))
         for invalid in [edit(old), edit(old, quantity: 2, id: other), edit(old, kind: "UNKNOWN"),
-                        edit(old, price: 0), edit(old, quantity: 0), edit(old, quantity: -1),
+                        edit(old, price: -1), edit(old, quantity: 0), edit(old, quantity: -1),
+                        edit(old, kind: "SELL", price: 0), edit(old, kind: "DIVIDEND", price: 0),
+                        edit(old, kind: "GIFT", price: 1), edit(old, kind: "GIFT", price: -1),
                         edit(old, price: Decimal(string: "1.00001")!),
                         edit(old, quantity: Decimal(string: "1.000000001")!),
                         edit(old, kind: "SHARE_DIVIDEND", price: 1), edit(old, kind: "REINVEST", price: 0),

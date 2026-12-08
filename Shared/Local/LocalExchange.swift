@@ -49,13 +49,13 @@ extension LocalDatabase {
                     do {
                         let values = try zip(batch.columns, row).map { try table.normalize($0, $1) }
                         if table.name == "transactions", let index = batch.columns.firstIndex(of: "trade_type"),
-                           let type = values[index], let kind = TradeKind(rawValue: type), kind.dividendShares {
+                           let type = values[index], let kind = TradeKind(rawValue: type), kind.localOnly {
                             let fields = Dictionary(uniqueKeysWithValues: zip(batch.columns, values)).compactMapValues { $0 }
                             let locale = Locale(identifier: "en_US_POSIX")
                             guard let price = Decimal(string: fields["price"] ?? "", locale: locale),
                                   let quantity = Decimal(string: fields["quantity"] ?? "", locale: locale),
                                   kind.validPositionEntry(price: price, quantity: quantity) else {
-                                throw LocalFailure("到账份额须大于零。份额分红的单价须为零，红利再投的单价须大于零。")
+                                throw LocalFailure("到账份额须大于零。份额分红和免费获赠的单价须为零，红利再投的单价须大于零。")
                             }
                         }
                         guard let id = values[pk], !id.isEmpty else { throw LocalFailure("缺少主键。") }

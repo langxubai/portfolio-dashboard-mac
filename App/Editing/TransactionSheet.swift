@@ -16,7 +16,8 @@ struct TransactionSheet: View {
         _kind = State(initialValue: TradeKind(rawValue: entry.tradeType) ?? .buy)
         _day = State(initialValue: entry.date)
         _time = State(initialValue: TradeInput.timeText(entry.date, zone: TimeZone(identifier: "Asia/Shanghai") ?? .gmt))
-        _price = State(initialValue: entry.price == 0 ? "" : NSDecimalNumber(decimal: entry.price).stringValue)
+        let showPrice = entry.price != 0 || entry.tradeType == TradeKind.buy.rawValue
+        _price = State(initialValue: showPrice ? NSDecimalNumber(decimal: entry.price).stringValue : "")
         _quantity = State(initialValue: NSDecimalNumber(decimal: entry.quantity).stringValue)
         _amount = State(initialValue: entry.price == 0 ? "" : NSDecimalNumber(decimal: entry.price * entry.quantity).stringValue)
     }
@@ -53,11 +54,11 @@ struct TransactionSheet: View {
     private var account: LedgerAccount? { snapshot.accounts.first { $0.id == accountID } }
     private var asset: LedgerAsset? { snapshot.assets.first { $0.id == assetID } }
     private var availableKinds: [TradeKind] {
-        TradeKind.allCases.filter { precision == .local || !$0.dividendShares }
+        TradeKind.allCases.filter { precision == .local || !$0.localOnly }
     }
     private var ready: Bool { !snapshot.accounts.isEmpty }
     private var valuesFilled: Bool {
-        if kind == .shareDividend { return !quantity.isEmpty }
+        if kind.isQuantityOnly { return !quantity.isEmpty }
         return (basis == .quantityAmount || !price.isEmpty) && (basis == .priceAmount || !quantity.isEmpty)
             && (basis == .priceQuantity || !amount.isEmpty)
     }
@@ -65,8 +66,8 @@ struct TransactionSheet: View {
     private var precision: TradePrecision { store.demo || store.isLocal ? .local : .shared }
 
     private func values() throws -> TradeInput {
-        if kind == .shareDividend { return try TradeInput(dividendShares: quantity) }
-        return try TradeInput(basis: basis, price: price, quantity: quantity, amount: amount, precision: precision)
+        try TradeInput(basis: basis, price: price, quantity: quantity, amount: amount,
+                       precision: precision, kind: kind)
     }
 
     private func closingNote(_ units: Decimal, at stamp: Date) -> String? {
@@ -111,7 +112,7 @@ struct TransactionSheet: View {
                 }
             }
         }
-        .padding(24).frame(width: 568)
+        .padding(24).frame(width: precision == .local ? 648 : 568)
         .disabled(saving).interactiveDismissDisabled(saving)
         .onAppear {
             guard original == nil else { return }
@@ -146,14 +147,17 @@ struct TransactionSheet: View {
                         errorText = nil
                         if original != nil {
                             // Keep the original numeric fields available for a type correction.
-                            if new == .shareDividend {
+                            if new.isQuantityOnly {
                                 if basis == .priceAmount,
-                                   let input = try? TradeInput(basis: basis, price: price, quantity: quantity, amount: amount) {
+                                   let input = try? TradeInput(basis: basis, price: price, quantity: quantity,
+                                                               amount: amount, precision: precision, kind: old) {
                                     quantity = NSDecimalNumber(decimal: input.quantity).stringValue
                                 }
                                 basis = .priceQuantity
+                            } else if old.isQuantityOnly, new == .buy, price.isEmpty, original?.price == 0 {
+                                price = "0"
                             }
-                        } else if old.dividendShares || new.dividendShares || old == .dividend || new == .dividend {
+                        } else if old.localOnly || new.localOnly || old == .dividend || new == .dividend {
                             price = ""
                             amount = ""
                             quantity = ""
@@ -196,13 +200,13 @@ struct TransactionSheet: View {
                     }
             }
             GridRow {
-                Text(kind.dividendShares ? "到账时间" : "交易时间")
+                Text(kind.localOnly ? "到账时间" : "交易时间")
                 HStack {
                     DatePicker("交易日期", selection: $day, displayedComponents: .date)
                         .labelsHidden().environment(\.timeZone, zone)
                     TextField("HH:mm:ss", text: $time)
                         .textFieldStyle(.roundedBorder).monospacedDigit()
-                        .accessibilityLabel(kind.dividendShares ? "到账时间" : "交易时间")
+                        .accessibilityLabel(kind.localOnly ? "到账时间" : "交易时间")
                         .help("支持 15:14、15:14:30、1514 和 151430")
                     Button("现在") { setNow() }
                 }
@@ -212,9 +216,11 @@ struct TransactionSheet: View {
 
     private var fields: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if kind == .shareDividend {
-                numberField("实际新增份额", $quantity)
-                Text("适用于送股、派股。按实际到账份额增加持仓，总成本不变，平均成本随之摊薄。")
+            if kind.isQuantityOnly {
+                numberField(kind == .gift ? "获赠份额" : "实际新增份额", $quantity)
+                Text(kind == .gift
+                     ? "用于开户奖励等免费赠股，只填到账份额。若以此建仓，清仓前的卖出和分红只计金额，不计已实现收益率。"
+                     : "用于公司按原有持仓派发的送股。总成本不变，平均成本随份额增加而降低。券商赠股请选择「免费获赠」。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Picker("填写方式", selection: $basis) {
@@ -223,8 +229,9 @@ struct TransactionSheet: View {
                     .onChange(of: basis) { old, _ in
                         // Derive the newly visible field from the latest edit, not
                         // the original amount that was prefilled when opening.
-                        guard original != nil, kind != .shareDividend,
-                              let input = try? TradeInput(basis: old, price: price, quantity: quantity, amount: amount)
+                        guard original != nil, !kind.isQuantityOnly,
+                              let input = try? TradeInput(basis: old, price: price, quantity: quantity,
+                                                         amount: amount, precision: precision, kind: kind)
                         else { return }
                         switch old {
                         case .priceQuantity: amount = NSDecimalNumber(decimal: input.amount).stringValue
@@ -238,7 +245,11 @@ struct TransactionSheet: View {
                     if basis != .priceQuantity { numberField("总额", $amount) }
                 }
             }
-            if original?.tradeType == TradeKind.dividend.rawValue && kind.dividendShares {
+            if kind == .buy, precision == .local, basis == .priceQuantity {
+                Text("单价可填 0。若以 0 元建仓，本轮卖出和分红只计金额，不计已实现收益率。已确认是赠股时可选「免费获赠」。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if original?.tradeType == TradeKind.dividend.rawValue && kind.localOnly {
                 Text("原数量可能是参与分红的持仓。请核实这里填的是实际新增份额。")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
@@ -288,7 +299,7 @@ struct TransactionSheet: View {
                     Text(note).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                Text(kind == .shareDividend ? "请输入大于零的到账份额，最多 8 位小数。" : precision.guidance)
+                Text(kind.isQuantityOnly ? "请输入大于零的到账份额，最多 8 位小数。" : precision.guidance)
                     .foregroundStyle(.secondary)
             }
         }
@@ -301,6 +312,7 @@ struct TransactionSheet: View {
     }
 
     private func equation(_ price: Decimal, _ quantity: Decimal) -> String {
+        if kind == .gift { return "获赠 \(formatted(quantity)) 份 · 支付金额 0" }
         if kind == .shareDividend { return "新增 \(formatted(quantity)) 份 · 总成本不变" }
         return formatted(price) + " × " + formatted(quantity) + " = " + formatted(price * quantity)
             + " " + (asset?.currency ?? "")
@@ -359,7 +371,7 @@ struct TransactionSheet: View {
 
     private func editSummary(_ before: LedgerEntry, _ after: NewTrade, _ issues: [LedgerWarning]) -> String {
         let previousKind = TradeKind(rawValue: before.tradeType)
-        let previousNumbers = previousKind == .shareDividend
+        let previousNumbers = previousKind?.isQuantityOnly == true
             ? "新增 \(formatted(before.quantity)) 份"
             : "\(formatted(before.price)) × \(formatted(before.quantity)) = \(formatted(before.price * before.quantity)) \(before.currency)"
         let oldAccount = snapshot.accounts.first { $0.id == before.accountID }.map(accountLabel) ?? before.account

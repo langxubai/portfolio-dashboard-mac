@@ -158,8 +158,8 @@ struct LedgerWriter {
         case .updateTrade:
             throw LedgerWriteIssue.rejected
         case .record(let trade):
-            guard let kind = TradeKind(rawValue: trade.tradeType), !kind.dividendShares else {
-                throw InvalidChange("共享账本不支持这种交易类型。")
+            guard let kind = TradeKind(rawValue: trade.tradeType), !kind.localOnly, trade.price > 0 else {
+                throw InvalidChange("共享账本仅支持单价大于零的买入、卖出和现金分红。")
             }
             guard UUID(uuidString: trade.accountID) != nil, UUID(uuidString: trade.assetID) != nil else {
                 throw LedgerWriteIssue.invalidID

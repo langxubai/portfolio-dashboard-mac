@@ -6,7 +6,7 @@ extension LocalDatabase {
         let (catalogue, buys, manual, snapshots, index) = try transaction {
             let hasIndex = try !query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_coverage'").isEmpty
             return try (rows("assets"),
-                        query("SELECT asset_id,trade_time FROM transactions WHERE trade_type IN ('BUY','SHARE_DIVIDEND','REINVEST') AND account_id IS NOT NULL"),
+                        query("SELECT asset_id,trade_time FROM transactions WHERE trade_type IN ('BUY','SHARE_DIVIDEND','REINVEST','GIFT') AND account_id IS NOT NULL"),
                         query("SELECT asset_id,recorded_at FROM custom_asset_prices WHERE CAST(price AS REAL)>=0"),
                         query("SELECT asset_id,history,history_source,history_attempted_at,history_fetched_at,history_error,history_status,quote_as_of FROM market_asset_snapshots"),
                         hasIndex ? query("SELECT asset_id,details FROM history_coverage") : [])
@@ -103,7 +103,7 @@ extension LocalDatabase {
                 bounds = [.init(from: first, through: last)]
             }
             index.confirm(sorted, covered: bounds)
-            let buys = try query("SELECT trade_time FROM transactions WHERE asset_id=? AND trade_type IN ('BUY','SHARE_DIVIDEND','REINVEST') AND account_id IS NOT NULL", [asset.id])
+            let buys = try query("SELECT trade_time FROM transactions WHERE asset_id=? AND trade_type IN ('BUY','SHARE_DIVIDEND','REINVEST','GIFT') AND account_id IS NOT NULL", [asset.id])
             index.attemptedFrom = buys.compactMap { LedgerDates.parse($0["trade_time"]) }.filter { $0 <= now }.min()
                 .map { HistoryDay.key($0, asset: asset.historyInstrument) }
             try saveCoverage(index, id: asset.id)

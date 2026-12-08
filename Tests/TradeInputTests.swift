@@ -24,6 +24,39 @@ final class TradeInputTests: XCTestCase {
         }
     }
 
+    func testGiftOnlyUsesPositiveQuantityAndIgnoresHiddenPrice() throws {
+        let gift = try TradeInput(basis: .priceQuantity, price: "15", quantity: "0.00000001", amount: "27", kind: .gift)
+        XCTAssertEqual(gift.quantity, Decimal(string: "0.00000001"))
+        XCTAssertEqual(gift.price, 0)
+        XCTAssertEqual(gift.amount, 0)
+        XCTAssertNil(gift.enteredAmount)
+        for units in ["", "0", "-1", "0.123456789", "100000000000000"] {
+            XCTAssertThrowsError(try TradeInput(basis: .priceQuantity, price: "", quantity: units, amount: "", kind: .gift))
+        }
+        XCTAssertThrowsError(try TradeInput(basis: .priceQuantity, price: "", quantity: "1", amount: "",
+                                            precision: .shared, kind: .gift))
+    }
+
+    func testOnlyExplicitLocalBuyCanEnterZeroPrice() throws {
+        let buy = try TradeInput(basis: .priceQuantity, price: " 0.0000 ", quantity: "2.12345678", amount: "1", kind: .buy)
+        XCTAssertEqual(buy.price, 0)
+        XCTAssertEqual(buy.quantity, Decimal(string: "2.12345678"))
+        XCTAssertEqual(buy.amount, 0)
+        for text in ["", ".", "-1", "0.00000", "1e-50"] {
+            XCTAssertThrowsError(try TradeInput(basis: .priceQuantity, price: text, quantity: "1", amount: "", kind: .buy))
+        }
+        for kind in [TradeKind.sell, .dividend, .reinvest] {
+            XCTAssertThrowsError(try TradeInput(basis: .priceQuantity, price: "0", quantity: "1", amount: "", kind: kind))
+        }
+        XCTAssertThrowsError(try TradeInput(basis: .priceQuantity, price: "0", quantity: "0", amount: "", kind: .buy))
+        XCTAssertThrowsError(try TradeInput(basis: .priceQuantity, price: "0", quantity: "1", amount: "",
+                                            precision: .shared, kind: .buy))
+        XCTAssertThrowsError(try TradeInput(basis: .priceAmount, price: "0", quantity: "", amount: "1", kind: .buy))
+        XCTAssertThrowsError(try TradeInput(basis: .quantityAmount, price: "", quantity: "1", amount: "0", kind: .buy))
+        // A paid transaction whose derived price rounds to zero must still fail.
+        XCTAssertThrowsError(try TradeInput(basis: .quantityAmount, price: "", quantity: "100000", amount: "1", kind: .buy))
+    }
+
     func testEntryUsesOnlyTheTwoSelectedFields() throws {
         let direct = try TradeInput(basis: .priceQuantity, price: "3.1415", quantity: "0.0001", amount: "99")
         XCTAssertEqual(direct.amount, Decimal(string: "0.00031415"))

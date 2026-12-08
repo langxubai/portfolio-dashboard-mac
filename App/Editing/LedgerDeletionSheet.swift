@@ -98,7 +98,7 @@ struct LedgerDeletionSheet: View {
                 Spacer()
                 Text(BoardStyle.time(entry.date)).fixedSize()
             }
-            Text(kind == .shareDividend ? "新增 \(quantity) 份 · 总成本不变" :
+            Text(kind?.isQuantityOnly == true ? "新增 \(quantity) 份 · 总成本不变" :
                  "数量 \(quantity)  ·  单价 \(NSDecimalNumber(decimal: entry.price).stringValue) \(entry.currency)")
                 .font(.callout).foregroundStyle(.secondary)
         }

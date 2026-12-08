@@ -102,7 +102,7 @@ final class MutationTests: XCTestCase {
         let good = order("1", "BUY", Decimal(string: "0.0001")!, 0, price: Decimal(string: "99999999999999.9999")!)
         try data.apply(good, at: now)
         for invalid in [good, order("2", "BUY", 1, 1), order("2", "OTHER", 1, 0), order("2", "BUY", -1, 0),
-                        order("2", "BUY", 1, 0, price: 0), order("2", "BUY", 1, 0, price: 100_000_000_000_000),
+                        order("2", "BUY", 1, 0, price: -1), order("2", "BUY", 1, 0, price: 100_000_000_000_000),
                         order("2", "BUY", 1, 0, price: Decimal(string: "0.00001")!),
                         order("2", "BUY", 1, 0, account: "missing"), order("2", "BUY", 1, 0, asset: "missing")] {
             XCTAssertThrowsError(try data.apply(invalid, at: now))

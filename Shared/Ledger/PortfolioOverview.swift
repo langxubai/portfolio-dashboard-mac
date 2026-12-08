@@ -6,6 +6,17 @@ struct RealizedResult: Codable {
     let profit: Decimal
     let rate: Decimal?
     let missingCostCount: Int
+    // Optional for snapshots created before per-asset details were available.
+    let assetID: String?
+    let saleRate: Decimal?
+    let dividendRate: Decimal?
+    let zeroOpeningCount: Int?
+}
+
+struct RealizedLine: Identifiable {
+    let asset: LedgerAsset
+    let result: RealizedResult
+    var id: String { asset.id }
 }
 
 /// Accumulate while the pre-trade quantity and moving cost are still known.
@@ -15,6 +26,7 @@ struct RealizedAsset {
     private var soldCost: Decimal = 0
     private var saleProfit: Decimal = 0
     private var missingCostCount = 0
+    private var zeroOpeningCount = 0
     private struct Distribution {
         var income: Decimal = 0
         var basis: Decimal = 0
@@ -23,31 +35,45 @@ struct RealizedAsset {
     private var payouts: [String: Distribution] = [:]
     private var paidCount: [String: Int] = [:]
 
-    mutating func sale(proceeds: Decimal, cost: Decimal) {
+    /// Always book the amount. Only events with a meaningful cost enter the
+    /// rate, without diluting valid sales or payouts from other cycles.
+    private mutating func includeRate(basis: Decimal, zeroOpening: Bool) -> Bool {
+        guard zeroOpening || basis <= 0 else { return true }
+        missingCostCount += 1
+        if zeroOpening { zeroOpeningCount += 1 }
+        return false
+    }
+
+    mutating func sale(proceeds: Decimal, cost: Decimal, zeroOpening: Bool) {
         profit += proceeds - cost
-        guard cost > 0 else { missingCostCount += 1; return }
+        guard includeRate(basis: cost, zeroOpening: zeroOpening) else { return }
         soldCost += cost
         saleProfit += proceeds - cost
     }
 
-    mutating func dividend(_ amount: Decimal, basis: Decimal, day: String, accountID: String) {
+    mutating func dividend(_ amount: Decimal, basis: Decimal, day: String, accountID: String,
+                           zeroOpening: Bool) {
         profit += amount
         let key = day + "/" + accountID
         let index = paidCount[key, default: 0]
         paidCount[key] = index + 1
-        guard basis > 0 else { missingCostCount += 1; return }
+        guard includeRate(basis: basis, zeroOpening: zeroOpening) else { return }
         let event = day + "/" + String(index)
         payouts[event, default: Distribution()].income += amount
         payouts[event, default: Distribution()].basis += basis
     }
 
-    func result(currency: String) -> RealizedResult {
-        var rate: Decimal? = soldCost > 0 ? saleProfit / soldCost : nil
+    func result(assetID: String, currency: String) -> RealizedResult {
+        let saleRate: Decimal? = soldCost > 0 ? saleProfit / soldCost : nil
+        var dividendRate: Decimal?
         for key in payouts.keys.sorted() {
             guard let event = payouts[key], event.basis > 0 else { continue }
-            rate = (rate ?? 0) + event.income / event.basis
+            dividendRate = (dividendRate ?? 0) + event.income / event.basis
         }
-        return RealizedResult(currency: currency, profit: profit, rate: rate, missingCostCount: missingCostCount)
+        let rate = saleRate.map { $0 + (dividendRate ?? 0) } ?? dividendRate
+        return RealizedResult(currency: currency, profit: profit, rate: rate, missingCostCount: missingCostCount,
+                              assetID: assetID, saleRate: saleRate, dividendRate: dividendRate,
+                              zeroOpeningCount: zeroOpeningCount)
     }
 }
 
@@ -67,6 +93,7 @@ struct PortfolioOverview {
     let realizedCNY: Decimal?
     let realizedReturn: Double?
     let realizedAssetCount: Int
+    let realizedLines: [RealizedLine]
     let missingRealizedFX: [String]
     let unpricedReturnCount: Int
     let assets: [AssetExposure]
@@ -95,6 +122,15 @@ struct PortfolioOverview {
         currentReturn = cost > 0 ? NSDecimalNumber(decimal: gain / cost).doubleValue : nil
 
         let results = snapshot.realizedResults ?? []
+        let catalog = Dictionary(uniqueKeysWithValues: snapshot.assets.map { ($0.id, $0) })
+        realizedLines = results.compactMap { result -> RealizedLine? in
+            guard let id = result.assetID, let asset = catalog[id] else { return nil }
+            return RealizedLine(asset: asset, result: result)
+        }.sorted { lhs, rhs in
+            let left = lhs.result.missingCostCount > 0 ? 0 : 1
+            let right = rhs.result.missingCostCount > 0 ? 0 : 1
+            return (left, lhs.asset.symbol, lhs.id) < (right, rhs.asset.symbol, rhs.id)
+        }
         var converted: Decimal = 0, sum: Decimal = 0
         var missing = Set<String>()
         var valued = 0, votes = 0, skipped = 0

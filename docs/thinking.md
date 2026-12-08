@@ -18,3 +18,4 @@ This is the thinking process for the Finance Board Mac application for human bei
    - 主窗口中的累积收益率应该在持仓市值的前面，默认显示累积收益率。
    - 主窗口显示当前收益率、已实现收益金额和已实现收益率。
    - 合并我的持仓和资产管理。
+   - 主页小眼睛图标，一键可以隐藏所有金额，只保留比例。
