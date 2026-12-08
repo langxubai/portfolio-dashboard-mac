@@ -122,7 +122,7 @@ struct HistoryManagementView: View {
                 Text("手工价格待补 \(rows.filter(\.needsManual).count) 项")
                     .foregroundStyle(rows.contains(where: \.needsManual) ? Color.orange : Color.secondary)
             }.font(.callout).monospacedDigit()
-            Text("联网查询使用公开代码、日期区间及所需币种。自定义资产只用手工价格，未录价前不估值，之后沿用最近一次录价。")
+            Text("联网查询使用公开代码、日期区间及所需币种。自定义资产沿用最近一次手工价格。首次录价前，历史图可按成本估算。")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Picker("分类", selection: $filter) {

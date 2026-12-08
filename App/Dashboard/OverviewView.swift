@@ -26,7 +26,7 @@ struct OverviewView: View {
                         ProfitPanel(assets: totals.assets)
                     }
                 }
-                HistoryPanel(points: snapshot.performance, compact: true)
+                HistoryPanel(snapshot: snapshot, compact: true)
             }.padding(22)
         }
     }

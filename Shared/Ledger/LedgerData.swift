@@ -152,6 +152,7 @@ struct LedgerData {
             records.append(entry)
             var lot = lots[key] ?? Lot()
             let day = HistoryDay.key(trade.tradeTime, asset: asset.market)
+            history.firstTrade = min(day, history.firstTrade ?? day)
             if trade.tradeType == TradeKind.dividend.rawValue {
                 if trade.quantity.isFinite, trade.quantity > 0, trade.price.isFinite, trade.price > 0 {
                     // The eligible paid units carry this fraction of the entire
@@ -215,8 +216,8 @@ struct LedgerData {
             lot.quantity += delta
             lots[key] = lot.quantity > 0 ? lot : nil
             keys[key] = (accountID, name, asset)
-            history.changes[day, default: []].append(.init(id: assetID, quantity: delta,
-                                                          cashFlow: flowQuantity * trade.price))
+            history.changes[day, default: []].append(.init(id: assetID, position: key, quantity: lot.quantity,
+                                                          cost: lot.cost, cashFlow: flowQuantity * trade.price))
             history.fx[assetID] = exchange[asset.currency.uppercased()]
         }
 
@@ -276,70 +277,111 @@ struct LedgerData {
             LedgerAsset(id: $0.id, symbol: $0.symbol, name: $0.name, assetType: $0.assetType, currency: $0.currency)
         }.sorted { $0.symbol.localizedStandardCompare($1.symbol) == .orderedAscending }
         return PortfolioSnapshot(asOf: now, holdings: holdings, records: records.reversed(),
-                                 performance: points, warnings: LedgerWarning.summaries(issues),
+                                 performance: points.actual, warnings: LedgerWarning.summaries(issues),
                                  accounts: accountList, assets: assetList, scheduledRecords: scheduled,
                                  warningDetails: issues, realizedResults: assetList.compactMap {
                                      realized[$0.id]?.result(assetID: $0.id, currency: $0.currency.uppercased())
-                                 }, ratesToCNY: exchange)
+                                 }, ratesToCNY: exchange, estimatedPerformance: points.withEstimates,
+                                 historyStart: history.firstTrade.flatMap(HistoryDay.day), historyEnd: points.lastDay)
     }
 }
 
 private struct LedgerTimeline {
     struct Change {
-        let id: String
-        let quantity, cashFlow: Decimal
+        let id, position: String
+        // Post-trade balance and remaining cost from the original account-specific replay.
+        let quantity, cost, cashFlow: Decimal
     }
+    var firstTrade: String?
     var close: [String: [String: Decimal]] = [:]
     var changes: [String: [Change]] = [:]
     var fx: [String: Decimal] = [:]
 
-    func series(through now: Date, gaps: inout ValuationGaps) -> [ChartPoint] {
-        guard let start = changes.keys.min() else { return [] }
-        let end = ManualPriceDay.key(now)
-        var units: [String: Decimal] = [:], prices: [String: Decimal] = [:]
-        var result: [ChartPoint] = []
+    private struct Curve {
+        var points: [ChartPoint] = []
         var previous: Decimal? = 0
         var index = 1.0
-        for day in Set(close.keys).union(changes.keys).sorted() where day <= end {
-            guard let date = try? LedgerDates.day.parse(day) else { continue }
-            if let daily = close[day] { prices.merge(daily) { _, new in new } }
-            if day < start { continue }
-            var buys: Decimal = 0, sales: Decimal = 0, value: Decimal = 0
-            var complete = true
-            for trade in changes[day] ?? [] {
-                units[trade.id, default: 0] += trade.quantity
-                if units[trade.id] == 0 { units[trade.id] = nil }
-                guard let rate = fx[trade.id] else {
-                    gaps.record(trade.id, day: day, missingRate: true)
-                    complete = false
-                    continue
-                }
-                let flow = trade.cashFlow * rate
-                if flow > 0 { buys += flow } else { sales -= flow }
-            }
-            if units.isEmpty && changes[day] == nil { continue }
-            for (id, quantity) in units {
-                guard let price = prices[id], let rate = fx[id] else {
-                    gaps.record(id, day: day, missingPrice: prices[id] == nil, missingRate: fx[id] == nil)
-                    complete = false
-                    continue
-                }
-                value += quantity * price * rate
-            }
-            guard complete else {
-                // No stitched curve across missing valuations or exchange rates.
-                result.removeAll(keepingCapacity: true)
-                index = 1
+        var segment = 0
+
+        mutating func append(_ date: Date, value: Decimal?, buys: Decimal, sales: Decimal, estimated: Bool) {
+            guard let value else {
+                // Keep earlier valuations but never compound across an unknown day.
+                if previous != nil && !points.isEmpty { segment += 1 }
                 previous = nil
-                continue
+                index = 1
+                return
             }
             if let previous, previous + buys > 0 {
                 let factor = (value + sales) / (previous + buys)
                 index *= NSDecimalNumber(decimal: factor).doubleValue
             }
-            result.append(ChartPoint(date: date, valueCNY: value, returnPct: (index - 1) * 100))
+            points.append(ChartPoint(date: date, valueCNY: value, returnPct: (index - 1) * 100,
+                                     segment: segment, estimated: estimated))
             previous = value
         }
-        return result
+    }
+
+    func series(through now: Date, gaps: inout ValuationGaps)
+        -> (actual: [ChartPoint], withEstimates: [ChartPoint]?, lastDay: Date?) {
+        guard let start = firstTrade else { return ([], nil, nil) }
+        let end = ManualPriceDay.key(now)
+        var held: [String: Change] = [:], prices: [String: Decimal] = [:]
+        var actual = Curve(), withEstimates: Curve?
+        var lastDay: Date?
+        for day in Set(close.keys).union(changes.keys).sorted() where day <= end {
+            guard let date = HistoryDay.day(day) else { continue }
+            let daily = close[day]
+            let firstPrice = daily?.keys.contains { prices[$0] == nil } ?? false
+            if let daily { prices.merge(daily) { _, new in new } }
+            guard day >= start, !held.isEmpty || changes[day] != nil else { continue }
+            // A long flat period has zero market value right up to the next buy.
+            // Avoid drawing a gradual increase between a full sale and re-entry.
+            if let lastDay, changes[day] != nil || firstPrice, date.timeIntervalSince(lastDay) > 86_400 {
+                let priorDay = date.addingTimeInterval(-86_400)
+                if held.isEmpty {
+                    actual.append(priorDay, value: 0, buys: 0, sales: 0, estimated: false)
+                    withEstimates?.append(priorDay, value: 0, buys: 0, sales: 0, estimated: false)
+                } else if let prior = withEstimates?.points.last, prior.date == lastDay, prior.estimated {
+                    // With no intervening price or trade the cost estimate
+                    // stays flat until the next transaction or first price.
+                    withEstimates?.append(priorDay, value: prior.valueCNY, buys: 0, sales: 0, estimated: true)
+                }
+            }
+            lastDay = date
+            var buys: Decimal = 0, sales: Decimal = 0, value: Decimal = 0
+            var possible = true, usedCost = false
+            for trade in changes[day] ?? [] {
+                held[trade.position] = trade.quantity > 0 ? trade : nil
+                guard let rate = fx[trade.id] else {
+                    gaps.record(trade.id, day: day, missingRate: true)
+                    possible = false
+                    continue
+                }
+                let flow = trade.cashFlow * rate
+                if flow > 0 { buys += flow } else { sales -= flow }
+            }
+            for position in held.values {
+                let id = position.id
+                guard let rate = fx[id] else {
+                    gaps.record(id, day: day, missingPrice: prices[id] == nil, missingRate: true)
+                    possible = false
+                    continue
+                }
+                if let price = prices[id] {
+                    value += position.quantity * price * rate
+                } else {
+                    gaps.record(id, day: day, missingPrice: true)
+                    guard position.cost > 0 else { possible = false; continue }
+                    value += position.cost * rate
+                    usedCost = true
+                }
+            }
+            // Clone only on the first fillable gap. Subsequent daily returns
+            // depend on the preceding value, so the two paths compound separately.
+            if possible && usedCost && withEstimates == nil { withEstimates = actual }
+            actual.append(date, value: possible && !usedCost ? value : nil, buys: buys, sales: sales, estimated: false)
+            withEstimates?.append(date, value: possible ? value : nil, buys: buys, sales: sales, estimated: usedCost)
+        }
+        return (actual.points, withEstimates?.points, lastDay)
     }
 }

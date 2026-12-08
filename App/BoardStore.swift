@@ -15,7 +15,8 @@ final class BoardStore: ObservableObject {
     @Published var error: String?
     @Published var sourceRevision = UUID()
     @Published var chat = ChatHistory()
-    @Published var historyAutomatic = HistoryPreferences.read().automatic
+    @Published var historyPreferences = HistoryPreferences.read()
+    var historyAutomatic: Bool { historyPreferences.automatic }
     @Published var historyProgress: HistoryProgress?
     @Published var historyRevision = UUID()
     @Published var historyRunning = false

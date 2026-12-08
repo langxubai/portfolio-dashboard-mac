@@ -96,7 +96,10 @@ enum HistorySync {
 }
 
 struct HistoryPreferences: Codable {
-    let automatic: Bool
+    var automatic: Bool
+    // Older settings contain only the network preference.
+    var estimateMissingPrices: Bool? = nil
+    var estimatesEnabled: Bool { estimateMissingPrices ?? true }
     static let filename = "history-settings.json"
 
     static func read() -> Self {

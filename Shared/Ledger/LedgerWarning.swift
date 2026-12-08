@@ -25,7 +25,7 @@ struct LedgerWarning: Codable, Equatable {
             case .invalidTrade: "未纳入估值。请核对交易方向、数量和价格。"
             case .missingLink: "已跳过这些流水。请按交易编号核对原始账本。"
             case .cachedHistory: "请检查历史行情的覆盖范围与更新状态。"
-            case .valuationGap: "曲线仅展示最近连续可估值区间。下方统计实际受影响的估值日。"
+            case .valuationGap: "图中可按持仓成本估算缺价日。仍无法估值时曲线断开，两侧数据均保留。下方统计缺少原始数据的估值日。"
             case .missingPrice: "相关仓位未计入总额。请核对资产代码或补录手工价格。"
             case .missingRate: "相关仓位未计入总额。请核对币种并刷新汇率。"
             case .staleRate: "相关仓位仍按已有汇率估值。请刷新汇率。"

@@ -9,11 +9,24 @@ extension BoardStore {
     var automaticHistoryBinding: Binding<Bool> {
         Binding(get: { self.historyAutomatic }, set: { value in
             do {
-                try MonitorStore.write(HistoryPreferences(automatic: value), to: HistoryPreferences.filename)
-                self.historyAutomatic = value
+                var updated = self.historyPreferences
+                updated.automatic = value
+                try MonitorStore.write(updated, to: HistoryPreferences.filename)
+                self.historyPreferences = updated
                 if value { self.scheduleHistory() }
                 else { self.stopHistory() }
             } catch { self.error = "无法保存自动补齐设置。请检查本机目录权限。" }
+        })
+    }
+
+    var chartEstimateBinding: Binding<Bool> {
+        Binding(get: { self.historyPreferences.estimatesEnabled }, set: { value in
+            var updated = self.historyPreferences
+            updated.estimateMissingPrices = value
+            do {
+                try MonitorStore.write(updated, to: HistoryPreferences.filename)
+                self.historyPreferences = updated
+            } catch { self.error = "无法保存历史估算设置。请检查本机目录权限。" }
         })
     }
 
