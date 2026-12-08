@@ -58,12 +58,20 @@ struct LedgerData {
     let quotes: [Quote]
     let rates: [Rate]
 
-    private struct Lot {
+    /// One account and asset. The remaining free units are quantity - paidQuantity.
+    /// All carrying cost belongs to paid units, including their share distributions.
+    struct Lot {
         var quantity: Decimal = 0
+        var paidQuantity: Decimal = 0
         var cost: Decimal = 0
-        // A paid top-up cannot establish a cost for the original free shares.
-        // This state belongs to one account's position until it closes.
-        var zeroOpening = false
+
+        /// Allocate before rounding. An internal allocation can be smaller
+        /// than the minimum quantity allowed on an entered trade.
+        func paidPart(of amount: Decimal) -> Decimal {
+            guard quantity > 0, paidQuantity > 0 else { return 0 }
+            if paidQuantity == quantity { return amount }
+            return amount * paidQuantity / quantity
+        }
     }
 
     func snapshot(at now: Date) -> PortfolioSnapshot {
@@ -146,11 +154,12 @@ struct LedgerData {
             let day = HistoryDay.key(trade.tradeTime, asset: asset.market)
             if trade.tradeType == TradeKind.dividend.rawValue {
                 if trade.quantity.isFinite, trade.quantity > 0, trade.price.isFinite, trade.price > 0 {
-                    // For a cash payment, quantity is the number of eligible shares.
+                    // The eligible paid units carry this fraction of the entire
+                    // cost. Only the payout, not this basis, needs a further split.
                     let basis = lot.quantity > 0 ? lot.cost * trade.quantity / lot.quantity : 0
                     realized[assetID, default: RealizedAsset()].dividend(
                         trade.price * trade.quantity, basis: basis, day: day, accountID: accountID,
-                        zeroOpening: lot.zeroOpening)
+                        lot: lot)
                 } else {
                     issues.append(.init(kind: .invalidTrade, assetID: assetID, accountID: accountID,
                                         detail: "\(LedgerWarning.tradeTime(trade.tradeTime)) · 现金分红份额或单价无效"))
@@ -166,19 +175,22 @@ struct LedgerData {
             let delta: Decimal
             let flowQuantity: Decimal
             if kind.addsShares {
-                if lot.quantity == 0 {
-                    // A first share distribution can also mean the original
-                    // cost is missing. Never infer or rewrite the trade type.
-                    lot.zeroOpening = trade.price == 0
-                }
                 if kind == .reinvest {
                     // The reinvestment quantity is new shares, not the dividend
                     // entitlement. Measure the payout against the pre-buy position.
                     realized[assetID, default: RealizedAsset()].dividend(
                         trade.quantity * trade.price, basis: lot.cost, day: day, accountID: accountID,
-                        zeroOpening: lot.zeroOpening)
+                        lot: lot)
                 }
                 delta = trade.quantity
+                if kind == .shareDividend {
+                    // Without prior holdings there is no paid basis to inherit.
+                    lot.paidQuantity += lot.paidPart(of: delta)
+                } else if trade.price > 0 {
+                    // The entire reinvestment buys paid units, even if the
+                    // dividend was received on a mix of paid and gifted shares.
+                    lot.paidQuantity += delta
+                }
                 // Both distributions are internal returns. Only an ordinary
                 // purchase adds external funds. Free shares carry zero price.
                 flowQuantity = kind == .buy ? delta : 0
@@ -196,7 +208,8 @@ struct LedgerData {
                 let retainedCost = remaining <= 0 ? 0 : lot.cost * remaining / lot.quantity
                 realized[assetID, default: RealizedAsset()].sale(
                     proceeds: -flowQuantity * trade.price, cost: lot.cost - retainedCost,
-                    zeroOpening: lot.zeroOpening)
+                    lot: lot)
+                lot.paidQuantity = lot.paidPart(of: max(0, remaining))
                 lot.cost = retainedCost
             }
             lot.quantity += delta

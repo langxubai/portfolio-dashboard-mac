@@ -97,9 +97,9 @@ private struct OverviewMetrics: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("收益计算说明").font(.headline)
             Text("总盈亏为累计已实现盈亏与当前未实现盈亏之和，缺价或缺汇率时留空。当前持仓收益率为可估值持仓的未实现盈亏合计除以对应持仓成本。金额按当前可用参考汇率折算成人民币。")
-            Text("已实现盈亏包括卖出损益和现金分红。份额分红摊薄均价，在卖出时体现。红利再投先计现金分红，分红率用再投金额除以再投前的持仓成本，再按成交价增加持仓成本。")
-            Text("已实现收益率按 \(totals.realizedAssetCount) 项成本可确定的资产等权平均。每项资产先按卖出成本加权计算各次卖出收益率，再加上历次每份分红除以当时平均每份成本的比率。")
-            Text("按账户和资产分别判断。若从零持仓以 0 元建仓，直到清仓的卖出和分红只计金额，即使中途付费加仓也不计收益率。原有持仓的正常送股不受影响。")
+            Text("已实现盈亏包含全部卖出损益和现金分红。计算收益率时，每个账户按交易前的自购与零成本份额比例分摊卖出收入和分红，只用自购部分计算。")
+            Text("已实现收益率按 \(totals.realizedAssetCount) 项资产等权平均。每项资产按卖出成本加权计算各次卖出收益率，再加上历次每份分红除以当时自购均价的比率。")
+            Text("免费获赠和零价买入只计金额。份额分红按原比例增加两类份额，摊薄均价。红利再投先分摊现金分红，再把全部再投份额和成交额计入自购部分。")
             Text("历史曲线按日计算，持仓指标使用最新可用报价。")
                 .foregroundStyle(.secondary)
         }
@@ -168,14 +168,23 @@ private struct RealizedDetails: View {
                 rate(result.dividendRate)
                 rate(result.rate).fontWeight(.semibold)
             }.monospacedDigit()
-            if result.missingCostCount > 0 {
-                let zero = result.zeroOpeningCount ?? 0
-                let missing = result.missingCostCount - zero
-                let reasons = [zero > 0 ? "\(zero) 笔属于零成本建仓周期" : nil,
-                               missing > 0 ? "\(missing) 笔缺少有效成本" : nil].compactMap { $0 }
-                Text((result.rate == nil ? "未计入平均" : "部分计入") + " · " +
-                     reasons.joined(separator: "，") + "，只计金额。")
-                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            if result.hasSplit {
+                if let paid = result.paidProfit, result.rate != nil {
+                    let other = result.profit - paid
+                    let mixed = result.mixedCount ?? 0
+                    let note = mixed > 0 ? " · \(mixed) 笔按持仓比例分摊" : ""
+                    Text("自购盈亏 \(BoardStyle.number(paid, maxDigits: 8)) \(result.currency) · 只计金额 \(BoardStyle.number(other, maxDigits: 8)) \(result.currency)" + note)
+                        .foregroundStyle(.secondary).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if result.missingCostCount > 0 {
+                    let zero = result.zeroOpeningCount ?? 0
+                    let missing = result.missingCostCount - zero
+                    let reasons = [zero > 0 ? "\(zero) 笔仅有零成本份额" : nil,
+                                   missing > 0 ? "\(missing) 笔缺少有效成本" : nil].compactMap { $0 }
+                    Text(reasons.joined(separator: "，") + "，未计入收益率。")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }

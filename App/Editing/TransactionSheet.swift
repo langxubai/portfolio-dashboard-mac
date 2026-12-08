@@ -219,8 +219,8 @@ struct TransactionSheet: View {
             if kind.isQuantityOnly {
                 numberField(kind == .gift ? "获赠份额" : "实际新增份额", $quantity)
                 Text(kind == .gift
-                     ? "用于开户奖励等免费赠股，只填到账份额。若以此建仓，清仓前的卖出和分红只计金额，不计已实现收益率。"
-                     : "用于公司按原有持仓派发的送股。总成本不变，平均成本随份额增加而降低。券商赠股请选择「免费获赠」。")
+                     ? "用于开户奖励等免费赠股，只填到账份额。卖出或分红时按持仓比例分摊，获赠部分只计金额，自购部分正常计算已实现收益率。"
+                     : "用于公司按原有持仓派发的送股。自购和零成本份额按原比例增加，总成本不变。券商赠股请选择「免费获赠」。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Picker("填写方式", selection: $basis) {
@@ -246,7 +246,7 @@ struct TransactionSheet: View {
                 }
             }
             if kind == .buy, precision == .local, basis == .priceQuantity {
-                Text("单价可填 0。若以 0 元建仓，本轮卖出和分红只计金额，不计已实现收益率。已确认是赠股时可选「免费获赠」。")
+                Text("单价填 0 的份额只计盈亏金额。付费买入的份额仍计算已实现收益率。已确认是赠股时可选「免费获赠」。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if original?.tradeType == TradeKind.dividend.rawValue && kind.localOnly {
@@ -254,7 +254,7 @@ struct TransactionSheet: View {
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if kind == .reinvest {
-                Text("按再投成交价和新增份额增加持仓成本，不计为外部入金。请勿重复登记买入。")
+                Text("先按再投前的持仓比例分摊红利，再把全部新增份额和成本计入自购部分。请勿重复登记买入。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if original == nil, kind == .sell, account != nil, asset != nil,
