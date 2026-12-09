@@ -14,6 +14,8 @@ struct RealizedResult: Codable {
     let zeroOpeningCount: Int?
     let mixedCount: Int?
     let paidProfit: Decimal?
+    // Native currency. Older snapshots lack the amounts needed to weight returns.
+    let returnBasis: Decimal?
 
     var hasSplit: Bool { missingCostCount > 0 || (mixedCount ?? 0) > 0 }
 }
@@ -25,7 +27,7 @@ struct RealizedLine: Identifiable {
 }
 
 /// Accumulate while the pre-trade quantity and moving cost are still known.
-/// Each asset gets a single vote, even when held in several accounts.
+/// Accumulate eligible sale and distribution costs across accounts in the asset currency.
 struct RealizedAsset {
     private var profit: Decimal = 0
     private var soldCost: Decimal = 0
@@ -76,15 +78,18 @@ struct RealizedAsset {
         let saleRate: Decimal? = soldCost > 0 ? saleProfit / soldCost : nil
         var dividendRate: Decimal?
         var paidProfit = saleProfit
+        var returnBasis = soldCost
         for key in payouts.keys.sorted() {
             guard let event = payouts[key], event.basis > 0 else { continue }
             dividendRate = (dividendRate ?? 0) + event.income / event.basis
             paidProfit += event.income
+            returnBasis += event.basis
         }
         let rate = saleRate.map { $0 + (dividendRate ?? 0) } ?? dividendRate
         return RealizedResult(currency: currency, profit: profit, rate: rate, missingCostCount: missingCostCount,
                               assetID: assetID, saleRate: saleRate, dividendRate: dividendRate,
-                              zeroOpeningCount: zeroOpeningCount, mixedCount: mixedCount, paidProfit: paidProfit)
+                              zeroOpeningCount: zeroOpeningCount, mixedCount: mixedCount, paidProfit: paidProfit,
+                              returnBasis: returnBasis)
     }
 }
 
@@ -104,6 +109,7 @@ struct PortfolioOverview {
     let realizedCNY: Decimal?
     let realizedReturn: Double?
     let realizedAssetCount: Int
+    let realizedWeightUnavailable: Bool
     let realizedLines: [RealizedLine]
     let missingRealizedFX: [String]
     let unpricedReturnCount: Int
@@ -142,26 +148,41 @@ struct PortfolioOverview {
             let right = rhs.result.hasSplit ? 0 : 1
             return (left, lhs.asset.symbol, lhs.id) < (right, rhs.asset.symbol, rhs.id)
         }
-        var converted: Decimal = 0, sum: Decimal = 0
+        let eligible = results.filter { $0.rate != nil }
+        // A common FX factor cancels. Only mixed currencies require conversion
+        // for the return, including when all positions have been closed.
+        let needsFX = Set(eligible.map(\.currency)).count > 1
+        var converted: Decimal = 0, weightedSum: Decimal = 0, weight: Decimal = 0
         var missing = Set<String>()
-        var valued = 0, votes = 0, skipped = 0
+        var valued = 0, skipped = 0
+        var incomplete = false
         for result in results {
-            if let fx = result.currency == "CNY" ? 1 : snapshot.ratesToCNY?[result.currency], fx > 0 {
+            let fx = result.currency == "CNY" ? 1 : snapshot.ratesToCNY?[result.currency]
+            if let fx, fx.isFinite, fx > 0 {
                 converted += result.profit * fx
                 valued += 1
             } else {
                 missing.insert(result.currency)
             }
-            if let rate = result.rate { sum += rate; votes += 1 }
             skipped += result.missingCostCount
+            guard let rate = result.rate else { continue }
+            guard let basis = result.returnBasis, basis > 0,
+                  let multiplier = needsFX ? fx : 1, multiplier.isFinite, multiplier > 0 else {
+                incomplete = true
+                continue
+            }
+            let costWeight = basis * multiplier
+            weightedSum += rate * costWeight
+            weight += costWeight
         }
         realizedCNY = snapshot.realizedResults == nil || (!results.isEmpty && valued == 0) ? nil : converted
         // Only display a total when both sides are complete. A fully closed
         // portfolio has no unrealized profit and can still have realized gains.
         totalProfitCNY = pricedCount == snapshot.holdings.count && missing.isEmpty
             && (pricedCount > 0 || !results.isEmpty) ? realizedCNY.map { $0 + gain } : nil
-        realizedReturn = votes > 0 ? NSDecimalNumber(decimal: sum / Decimal(votes)).doubleValue : nil
-        realizedAssetCount = votes
+        realizedWeightUnavailable = incomplete
+        realizedReturn = !incomplete && weight > 0 ? NSDecimalNumber(decimal: weightedSum / weight).doubleValue : nil
+        realizedAssetCount = eligible.count
         missingRealizedFX = missing.sorted()
         unpricedReturnCount = skipped
     }

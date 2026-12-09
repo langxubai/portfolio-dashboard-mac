@@ -74,6 +74,10 @@ private struct OverviewMetrics: View {
                 Text("市值、持仓收益率和两张分布图仅包含有价格及汇率的持仓。")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            if totals.realizedWeightUnavailable {
+                Text("缺少加权所需的成本或汇率，已实现收益率暂时留空。请刷新账本和汇率。")
+                    .font(.callout).foregroundStyle(.orange)
+            }
             if !totals.missingRealizedFX.isEmpty {
                 Text("缺少 \(totals.missingRealizedFX.joined(separator: "、")) 汇率，相关已实现盈亏未计入人民币金额。")
                     .font(.callout).foregroundStyle(.orange)
@@ -98,7 +102,8 @@ private struct OverviewMetrics: View {
             Text("收益计算说明").font(.headline)
             Text("总盈亏为累计已实现盈亏与当前未实现盈亏之和，缺价或缺汇率时留空。当前持仓收益率为可估值持仓的未实现盈亏合计除以对应持仓成本。金额按当前可用参考汇率折算成人民币。")
             Text("已实现盈亏包含全部卖出损益和现金分红。计算收益率时，每个账户按交易前的自购与零成本份额比例分摊卖出收入和分红，只用自购部分计算。")
-            Text("已实现收益率按 \(totals.realizedAssetCount) 项资产等权平均。每项资产按卖出成本加权计算各次卖出收益率，再加上历次每份分红除以当时自购均价的比率。")
+            Text("单项资产的综合收益率为卖出收益率加历次分红收益率。分批卖出按每次卖出的成本加权。")
+            Text("资产之间按卖出和分红对应的成本合计加权。每笔成本为当时的持仓均价乘以卖出或参与分红的份额。跨币种时按当前参考汇率折算。")
             Text("免费获赠和零价买入只计金额。份额分红按原比例增加两类份额，摊薄均价。红利再投先分摊现金分红，再把全部再投份额和成交额计入自购部分。")
             Text("历史曲线按日计算，持仓指标使用最新可用报价。")
                 .foregroundStyle(.secondary)
@@ -127,14 +132,14 @@ private struct RealizedDetails: View {
                         Divider()
                         assetRow(line)
                     }
-                    Text("每项资产按综合收益率等权平均。破折号表示没有可计算的对应收益率，0% 仍参与平均。")
+                    Text("各资产按卖出和分红对应的成本合计加权。悬停综合收益率可查看原币成本。0% 仍参与加权。")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(.top, 10)
             }
         } label: {
             HStack {
                 Text("已实现收益明细").fontWeight(.medium)
-                Text("\(totals.realizedAssetCount) / \(totals.realizedLines.count) 项资产计入平均")
+                Text("\(totals.realizedAssetCount) / \(totals.realizedLines.count) 项资产可计算收益率")
                     .foregroundStyle(.secondary)
                 if totals.unpricedReturnCount > 0 {
                     Text("· \(totals.unpricedReturnCount) 笔只计金额").foregroundStyle(.orange)
@@ -167,6 +172,8 @@ private struct RealizedDetails: View {
                 rate(result.saleRate)
                 rate(result.dividendRate)
                 rate(result.rate).fontWeight(.semibold)
+                    .help(result.returnBasis.map { "加权成本 \(BoardStyle.number($0, maxDigits: 8)) \(result.currency)" }
+                          ?? "缺少加权成本")
             }.monospacedDigit()
             if result.hasSplit {
                 if let paid = result.paidProfit, result.rate != nil {

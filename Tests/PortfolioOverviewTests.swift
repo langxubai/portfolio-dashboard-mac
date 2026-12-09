@@ -64,7 +64,7 @@ final class PortfolioOverviewTests: XCTestCase {
         XCTAssertNil(snapshot(closed + [trade(5, "DIVIDEND", 1, 1, asset: "y")]).overview.totalProfitCNY)
     }
 
-    func testPartialSalesUseCostAtEachSaleThenGiveEachAssetOneVote() throws {
+    func testPartialSalesUseCostAtEachSaleAndAcrossAssets() throws {
         let result = snapshot([
             trade(1, "BUY", 10, 10), trade(2, "SELL", 5, 20),
             trade(3, "BUY", 5, 30), trade(4, "SELL", 10, 16),
@@ -73,9 +73,66 @@ final class PortfolioOverviewTests: XCTestCase {
         // X earned 50 on 50 and lost 40 on 200, or +4% overall. Z lost 10%.
         XCTAssertEqual(result.realizedCNY, 0)
         XCTAssertEqual(result.realizedAssetCount, 2)
-        XCTAssertEqual(try XCTUnwrap(result.realizedReturn), -0.03, accuracy: 1e-10)
+        XCTAssertEqual(result.realizedLines.map { $0.result.returnBasis }, [250, 100])
+        XCTAssertEqual(try XCTUnwrap(result.realizedReturn), 0, accuracy: 1e-10)
         XCTAssertNil(result.currentReturn)
         XCTAssertTrue(result.assets.isEmpty)
+    }
+
+    func testSaleAndDividendAreAdditiveWithinAssetButBothCostsWeightThatAsset() throws {
+        let trades = [trade(1, "BUY", 10, 100), trade(2, "DIVIDEND", 10, 5), trade(3, "SELL", 10, 110)]
+        let single = snapshot(trades).overview
+        let asset = try XCTUnwrap(single.realizedLines.first?.result)
+        XCTAssertEqual(asset.profit, 150)
+        XCTAssertEqual(asset.saleRate, Decimal(10) / 100)
+        XCTAssertEqual(asset.dividendRate, Decimal(5) / 100)
+        XCTAssertEqual(asset.rate, Decimal(15) / 100)
+        XCTAssertEqual(asset.returnBasis, 2_000)
+        XCTAssertEqual(try XCTUnwrap(single.realizedReturn), 0.15, accuracy: 1e-10)
+
+        let combined = snapshot(trades + [trade(4, "BUY", 10, 100, asset: "z"),
+                                          trade(5, "SELL", 10, 90, asset: "z")]).overview
+        XCTAssertEqual(combined.realizedCNY, 50)
+        XCTAssertEqual(try XCTUnwrap(combined.realizedReturn), (0.15 * 2_000 - 0.10 * 1_000) / 3_000,
+                       accuracy: 1e-10)
+    }
+
+    func testLargeAndSmallPositionsWeightGainsByCostNotSaleProceeds() throws {
+        let totals = snapshot([
+            trade(1, "BUY", 90, 100), trade(2, "SELL", 90, 110),
+            trade(3, "BUY", 10, 100, asset: "z"), trade(4, "SELL", 10, 50, asset: "z")
+        ]).overview
+        XCTAssertEqual(totals.realizedCNY, 400)
+        XCTAssertEqual(try XCTUnwrap(totals.realizedReturn), 0.04, accuracy: 1e-10)
+    }
+
+    func testForeignSaleAndPartialLocalDividendReweightWhenRatesRefresh() throws {
+        let saved = snapshot([
+            trade(1, "BUY", 100, 10), trade(2, "DIVIDEND", 10, 1),
+            trade(3, "BUY", 2, 25, asset: "y"), trade(4, "SELL", 2, 20, asset: "y")
+        ])
+        var copy = try JSONDecoder().decode(PortfolioSnapshot.self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(copy.overview.realizedLines.map { $0.result.returnBasis }, [100, 50])
+        XCTAssertEqual(copy.overview.realizedCNY, 10)
+        XCTAssertTrue(copy.overview.realizedWeightUnavailable)
+        XCTAssertNil(copy.overview.realizedReturn)
+        copy.updateRates(["USD": 7])
+        XCTAssertFalse(copy.overview.realizedWeightUnavailable)
+        XCTAssertEqual(try XCTUnwrap(copy.overview.realizedReturn), -60.0 / 450, accuracy: 1e-10)
+        copy.updateRates(["USD": 6])
+        XCTAssertEqual(try XCTUnwrap(copy.overview.realizedReturn), -50.0 / 400, accuracy: 1e-10)
+    }
+
+    func testOldSnapshotWithoutBasisDoesNotFallBackToEqualWeight() throws {
+        let current = snapshot([trade(1, "BUY", 10, 10), trade(2, "SELL", 10, 12)])
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(current)) as? [String: Any])
+        var rows = try XCTUnwrap(json["realizedResults"] as? [[String: Any]])
+        rows[0].removeValue(forKey: "returnBasis")
+        json["realizedResults"] = rows
+        let old = try JSONDecoder().decode(PortfolioSnapshot.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(old.overview.realizedCNY, 20)
+        XCTAssertTrue(old.overview.realizedWeightUnavailable)
+        XCTAssertNil(old.overview.realizedReturn)
     }
 
     func testCashUsesPerShareDividendAndAverageCostAtEachDistribution() throws {
@@ -85,6 +142,7 @@ final class PortfolioOverviewTests: XCTestCase {
             trade(5, "SELL", 20, 22)
         ]).overview
         XCTAssertEqual(result.realizedCNY, 65)
+        XCTAssertEqual(result.realizedLines.first?.result.returnBasis, 850)
         XCTAssertEqual(result.realizedAssetCount, 1)
         XCTAssertEqual(try XCTUnwrap(result.realizedReturn), 0.10 + 0.05 + 0.10, accuracy: 1e-10)
     }
@@ -106,11 +164,13 @@ final class PortfolioOverviewTests: XCTestCase {
         var trades = [trade(1, "BUY", 8, 10), trade(2, "REINVEST", 2, 20)]
         let before = snapshot(trades, prices: ["x": 12]).overview
         XCTAssertEqual(before.realizedCNY, 40)
+        XCTAssertEqual(before.realizedLines.first?.result.returnBasis, 80)
         XCTAssertEqual(try XCTUnwrap(before.realizedReturn), 0.5, accuracy: 1e-10)
         XCTAssertEqual(before.unrealizedCNY, 0)
         trades.append(trade(3, "SELL", 10, 18))
         let after = snapshot(trades).overview
         XCTAssertEqual(after.realizedCNY, 100)
+        XCTAssertEqual(after.realizedLines.first?.result.returnBasis, 200)
         XCTAssertEqual(try XCTUnwrap(after.realizedReturn), 1.0, accuracy: 1e-10)
     }
 
@@ -132,6 +192,7 @@ final class PortfolioOverviewTests: XCTestCase {
                                trade(3, "DIVIDEND", 10, 1), trade(4, "DIVIDEND", 5, 1, account: "b"),
                                trade(5, "DIVIDEND", 10, 2)]).overview
         XCTAssertEqual(result.realizedCNY, 35)
+        XCTAssertEqual(result.realizedLines.first?.result.returnBasis, 300)
         XCTAssertEqual(result.realizedAssetCount, 1)
         XCTAssertEqual(try XCTUnwrap(result.realizedReturn), 15.0 / 200 + 20.0 / 100, accuracy: 1e-10)
     }
@@ -174,6 +235,7 @@ final class PortfolioOverviewTests: XCTestCase {
         let closed = snapshot(trades + [trade(6, "SELL", 8, 10)])
         let row = try XCTUnwrap(closed.realizedResults?.first)
         XCTAssertEqual(row.profit, 114)
+        XCTAssertEqual(row.returnBasis, 8 + 12 + 12 + 32)
         XCTAssertEqual(closed.overview.totalProfitCNY, 114)
         // 2.6 paid units remain with 32 cost. Both sales together earned
         // 4.8 + 26 - 40 on the paid side, while all 114 count as money.
@@ -215,15 +277,15 @@ final class PortfolioOverviewTests: XCTestCase {
             trade(9, "SELL", 5, 4)
         ]).overview
         // A has 0.4 paid units eligible for this payout. B adds 2 units
-        // at a different cost. Pool their payout but give asset X one vote.
+        // at a different cost. X has 45 of sale basis and 42 of dividend basis.
         XCTAssertEqual(result.realizedCNY, 22)
         XCTAssertEqual(result.unpricedReturnCount, 0)
         XCTAssertEqual(result.realizedAssetCount, 2)
         let xRate = (4.0 - 1) / 45 + (0.4 + 2) / 42
-        XCTAssertEqual(try XCTUnwrap(result.realizedReturn), (xRate - 0.10) / 2, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(result.realizedReturn), (xRate * 87 - 1) / 97, accuracy: 1e-10)
     }
 
-    func testDustCloseResetsFreeSharesAndPaidBreakEvenStillVotes() throws {
+    func testDustCloseResetsFreeSharesAndPaidBreakEvenRetainsCostWeight() throws {
         let nearOne = Decimal(99_999_999) / 100_000_000
         let result = snapshot([
             trade(1, "BUY", 1, 0), trade(2, "SELL", nearOne, 10),
@@ -234,7 +296,7 @@ final class PortfolioOverviewTests: XCTestCase {
         XCTAssertEqual(result.realizedCNY, nearOne * 10 + 100)
         XCTAssertEqual(result.realizedAssetCount, 2)
         XCTAssertEqual(result.unpricedReturnCount, 1)
-        XCTAssertEqual(try XCTUnwrap(result.realizedReturn), (0.2 + 0.0) / 2, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(result.realizedReturn), 10.0 / 60, accuracy: 1e-10)
     }
 
     func testPositiveOpeningAndLaterFreeSharesAreNotExcludedByReturnMagnitude() throws {
@@ -267,7 +329,7 @@ final class PortfolioOverviewTests: XCTestCase {
             XCTAssertNil(first.dividendRate)
             XCTAssertEqual(first.rate, Decimal(1) / 5)
             XCTAssertEqual(copy.overview.realizedAssetCount, 2)
-            XCTAssertEqual(try XCTUnwrap(copy.overview.realizedReturn), 0.15, accuracy: 1e-10)
+            XCTAssertEqual(try XCTUnwrap(copy.overview.realizedReturn), 12.0 / 70, accuracy: 1e-10)
         }
     }
 
@@ -326,6 +388,7 @@ final class PortfolioOverviewTests: XCTestCase {
         // 8 paid units at 5 each. The partial payout includes 2 of those units.
         let row = try XCTUnwrap(state.realizedResults?.first)
         XCTAssertEqual(row.profit, 60)
+        XCTAssertEqual(row.returnBasis, 50)
         XCTAssertEqual(row.saleRate, Decimal(1) / 5)
         XCTAssertEqual(row.dividendRate, Decimal(1) / 5)
         XCTAssertEqual(row.mixedCount, 2)
@@ -352,6 +415,7 @@ final class PortfolioOverviewTests: XCTestCase {
         XCTAssertTrue(state.holdings.isEmpty)
         XCTAssertTrue(state.warningDetails?.contains { $0.kind == .oversold } == true)
         XCTAssertEqual(row.profit, 30)
+        XCTAssertEqual(row.returnBasis, 30)
         XCTAssertEqual(row.paidProfit, 6)
         XCTAssertEqual(row.saleRate, Decimal(1) / 5)
     }
