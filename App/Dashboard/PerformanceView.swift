@@ -221,6 +221,7 @@ struct PerformanceView: View {
                 HistoryPanel(snapshot: snapshot)
                 Text("历史市值按当前参考汇率折算。区间收益率使用完整日值计算。缺价时只在图中使用当日剩余成本估算，不会写入历史行情。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                RealizedDetails(totals: snapshot.overview, inspect: inspect)
             }.padding(22)
         }
     }
